@@ -20,6 +20,7 @@ namespace KuutabiOpenWorld.Player
         private Material _effectMaterial;
         private Light _effectLight;
         private float _seaHintCooldown;
+        private float _deepWaterTimer;
         private Vector3 _horizontalVelocity;
         private float _coyoteTimer;
         private float _jumpBufferTimer;
@@ -145,12 +146,16 @@ namespace KuutabiOpenWorld.Player
             _horizontalVelocity = Vector3.MoveTowards(
                 _horizontalVelocity, desiredVelocity, accelRate * dt);
 
-            // 深い海へは進めない（浅瀬までは歩ける）
+            // 深い海へは進めない（浅瀬までは歩ける）。
+            // ただし「深くなる向き」だけ止める。すでに深い所にいる場合に
+            // 浅い向きの移動まで止めると岸へ戻れなくなるため。
             var horizontal = _horizontalVelocity;
             if (horizontal.sqrMagnitude > 0.0001f)
             {
                 var next = transform.position + horizontal * dt;
-                if (IslandTerrain.HeightAt(next.x, next.z) < KuutabiConfig.DeepWaterHeight)
+                float currentHeight = IslandTerrain.HeightAt(transform.position.x, transform.position.z);
+                float nextHeight = IslandTerrain.HeightAt(next.x, next.z);
+                if (nextHeight < KuutabiConfig.DeepWaterHeight && nextHeight < currentHeight - 0.01f)
                 {
                     horizontal = Vector3.zero;
                     _horizontalVelocity = Vector3.zero;
@@ -213,6 +218,30 @@ namespace KuutabiOpenWorld.Player
 
             var velocity = horizontal + Vector3.up * _verticalVelocity;
             _controller.Move(velocity * dt);
+
+            // 深い海の底に着地してしまった場合の保険（岸へ戻れなくなる詰み防止）。
+            // 深水域で接地したまま一定時間たったら浜辺へ戻す。
+            if (_controller.isGrounded &&
+                IslandTerrain.HeightAt(transform.position.x, transform.position.z) < KuutabiConfig.DeepWaterHeight)
+            {
+                _deepWaterTimer += dt;
+                if (_deepWaterTimer > 2f)
+                {
+                    _deepWaterTimer = 0f;
+                    var spawnPos = KuutabiConfig.SpawnPosition;
+                    _controller.enabled = false;
+                    transform.position = new Vector3(
+                        spawnPos.x, IslandTerrain.HeightAt(spawnPos.x, spawnPos.z) + 0.5f, spawnPos.z);
+                    _controller.enabled = true;
+                    _verticalVelocity = 0f;
+                    _horizontalVelocity = Vector3.zero;
+                    Hud.ShowMessage("深い海から浜辺へ戻りました。");
+                }
+            }
+            else
+            {
+                _deepWaterTimer = 0f;
+            }
 
             // 島の外へ落ちた場合の保険
             if (transform.position.y < -6f)

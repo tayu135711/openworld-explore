@@ -23,6 +23,7 @@ namespace KuutabiOpenWorld.Player
         private ScriptableObject _profile;
 
         public bool VolumeApplied { get; private set; }
+        private int _appliedOverrides;
 
         // ブートストラップ側で付けなくても土台が立つよう、再生開始時に自動で用意する。
         // 統合側で明示的に付ける場合は、この自動生成を外してよい。
@@ -141,10 +142,12 @@ namespace KuutabiOpenWorld.Player
                 SetParameter(component, "smoothness", KuutabiConfig.VignetteSmoothness);
             });
 
-            VolumeApplied = true;
+            VolumeApplied = _appliedOverrides > 0;
+            if (!VolumeApplied)
+                Debug.LogWarning("[Kuutabi] ポストプロセスを1つも適用できませんでした。");
         }
 
-        private void AddOverride(string typeName, Action<Component> configure)
+        private void AddOverride(string typeName, Action<object> configure)
         {
             Type type = FindType(typeName);
             if (type == null)
@@ -161,11 +164,18 @@ namespace KuutabiOpenWorld.Player
                 return;
             }
 
+            // VolumeComponentはComponentではなくScriptableObject派生。
+            // objectのまま扱わないと型判定が常にfalseになり、値が一切入らない。
             object component = addMethod.Invoke(_profile, new object[] { type, true });
-            if (component is Component volumeComponent)
+            if (component != null)
             {
-                SetMember(volumeComponent, "active", true);
-                configure(volumeComponent);
+                SetMember(component, "active", true);
+                configure(component);
+                _appliedOverrides++;
+            }
+            else
+            {
+                Debug.LogWarning("[Kuutabi] ポストプロセス " + typeName + " を追加できませんでした。");
             }
         }
 
@@ -198,7 +208,7 @@ namespace KuutabiOpenWorld.Player
         }
 
         /// <summary>VolumeParameter&lt;T&gt; の value と overrideState を設定する。</summary>
-        private static void SetParameter(Component component, string fieldName, object value)
+        private static void SetParameter(object component, string fieldName, object value)
         {
             FieldInfo field = component.GetType().GetField(fieldName);
             if (field == null) return;
@@ -218,7 +228,7 @@ namespace KuutabiOpenWorld.Player
             }
         }
 
-        private static void SetEnumParameter(Component component, string fieldName, string enumName)
+        private static void SetEnumParameter(object component, string fieldName, string enumName)
         {
             FieldInfo field = component.GetType().GetField(fieldName);
             if (field == null) return;

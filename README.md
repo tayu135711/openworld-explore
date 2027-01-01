@@ -76,3 +76,11 @@
 - 主人公が紫のカプセルのような仮の姿だったら、glTFastが入っているかと、
   `Kuutabi > 主人公素材の確認` のConsole表示を送ってください。
 - 画面が真っ暗・真っ白などの場合も、スクリーンショット1枚で大丈夫です。
+
+## ビルド配布時の注意（将来用）
+
+自作シェーダー4本（Kuutabi/SkyGradient、Kuutabi/Water、Kuutabi/WindGrass、
+Kuutabi/Waterfall）はResourcesの外にあるため、Editorでの再生では問題ありませんが、
+Windowsビルド等で配布する場合は Edit > Project Settings > Graphics の
+Always Included Shaders へ4本を登録してください。登録しないとビルド版では
+代替マテリアルで表示されます（止まりはしません）。

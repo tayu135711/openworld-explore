@@ -42,6 +42,7 @@ namespace KuutabiOpenWorld.Player
         private bool _usingFallbackMotion;
 
         public bool AnyAssetLoaded { get; private set; }
+        public bool AnyClipsMissing { get; private set; }
         public string LoadSummary { get; private set; } = "";
 
         public void Init(Transform visualRoot)
@@ -51,9 +52,12 @@ namespace KuutabiOpenWorld.Player
             for (int form = 0; form < 2; form++)
             {
                 _forms[form] = BuildForm(form);
+                string formName = form == 0 ? "第一形態" : "第二形態";
+                int clipCount = _forms[form].Clips.Count;
+                if (_forms[form].LoadedFromAsset && clipCount == 0) AnyClipsMissing = true;
                 summary.Add(_forms[form].LoadedFromAsset
-                    ? (form == 0 ? "第一形態: 素材OK" : "第二形態: 素材OK")
-                    : (form == 0 ? "第一形態: 仮の姿" : "第二形態: 仮の姿"));
+                    ? formName + ": 素材OK（クリップ" + clipCount + "本）"
+                    : formName + ": 仮の姿");
                 if (_forms[form].LoadedFromAsset) AnyAssetLoaded = true;
             }
             LoadSummary = string.Join(" / ", summary.ToArray());

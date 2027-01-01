@@ -115,10 +115,28 @@ namespace KuutabiOpenWorld.Player
             }
         }
 
+        // Input Systemパッケージはあるのに current が null の状態
+        // （Active Input Handling が Old のみ等）を一度だけ知らせる。
+        // 旧Inputへフォールバックして動く場合も、設定の食い違いに気付けるようにする。
+        private static bool _warnedInputSystemUnavailable;
+
+        private static void NoteInputSystemUnavailable()
+        {
+            if (_warnedInputSystemUnavailable || _legacyBroken) return;
+            _warnedInputSystemUnavailable = true;
+            Warning = "Input Systemが有効になっていないため、旧入力で動いています。" +
+                      "操作できない場合は Edit > Project Settings > Player > " +
+                      "Active Input Handling を Both にして再生し直してください。";
+        }
+
         private static object KeyControl(HeroKey key)
         {
             _keyboard = _keyboardCurrent.GetValue(null, null);
-            if (_keyboard == null) return null;
+            if (_keyboard == null)
+            {
+                NoteInputSystemUnavailable();
+                return null;
+            }
             PropertyInfo prop;
             if (!KeyProperties.TryGetValue(key, out prop)) return null;
             var control = prop.GetValue(_keyboard, null);
@@ -143,7 +161,8 @@ namespace KuutabiOpenWorld.Player
                     var control = KeyControl(key);
                     if (control != null && _isPressed != null)
                         return (bool)_isPressed.GetValue(control, null);
-                    return false;
+                    // Input Systemが入っていても有効でない設定ではcurrentがnullになる。
+                    // その場合は旧Inputへ落とす（全キー無反応を防ぐ）。
                 }
                 catch (Exception)
                 {
@@ -163,7 +182,7 @@ namespace KuutabiOpenWorld.Player
                     var control = KeyControl(key);
                     if (control != null && _wasPressed != null)
                         return (bool)_wasPressed.GetValue(control, null);
-                    return false;
+                    // 上と同じ理由で旧Inputへ落とす。
                 }
                 catch (Exception)
                 {
@@ -181,19 +200,28 @@ namespace KuutabiOpenWorld.Player
             {
                 try
                 {
-                    if (_mouseCurrent == null || _mouseDelta == null || _deltaReadValue == null)
-                        return Vector2.zero;
-                    _mouse = _mouseCurrent.GetValue(null, null);
-                    if (_mouse == null) return Vector2.zero;
-                    var deltaControl = _mouseDelta.GetValue(_mouse, null);
-                    if (deltaControl == null) return Vector2.zero;
-                    object value = _deltaReadValue.Invoke(deltaControl, null);
-                    return value is Vector2 ? (Vector2)value : Vector2.zero;
+                    if (_mouseCurrent != null && _mouseDelta != null && _deltaReadValue != null)
+                    {
+                        _mouse = _mouseCurrent.GetValue(null, null);
+                        if (_mouse != null)
+                        {
+                            var deltaControl = _mouseDelta.GetValue(_mouse, null);
+                            if (deltaControl != null)
+                            {
+                                object value = _deltaReadValue.Invoke(deltaControl, null);
+                                return value is Vector2 ? (Vector2)value : Vector2.zero;
+                            }
+                        }
+                        else
+                        {
+                            NoteInputSystemUnavailable();
+                        }
+                    }
+                    // current が null 等で取れない場合は旧Inputへ落とす。
                 }
                 catch (Exception)
                 {
                     _useInputSystem = false;
-                    return Vector2.zero;
                 }
             }
             if (_legacyBroken) return Vector2.zero;
@@ -216,23 +244,33 @@ namespace KuutabiOpenWorld.Player
             {
                 try
                 {
-                    if (_mouseCurrent == null) return 0f;
-                    _mouse = _mouseCurrent.GetValue(null, null);
-                    if (_mouse == null) return 0f;
-                    var scroll = _mouse.GetType().GetProperty("scroll",
-                        BindingFlags.Public | BindingFlags.Instance);
-                    if (scroll == null) return 0f;
-                    var control = scroll.GetValue(_mouse, null);
-                    if (control == null) return 0f;
-                    var readValue = control.GetType().GetMethod("ReadValue", Type.EmptyTypes);
-                    if (readValue == null) return 0f;
-                    object value = readValue.Invoke(control, null);
-                    return value is Vector2 ? ((Vector2)value).y : 0f;
+                    if (_mouseCurrent != null)
+                    {
+                        _mouse = _mouseCurrent.GetValue(null, null);
+                        if (_mouse != null)
+                        {
+                            var scroll = _mouse.GetType().GetProperty("scroll",
+                                BindingFlags.Public | BindingFlags.Instance);
+                            var control = scroll != null ? scroll.GetValue(_mouse, null) : null;
+                            var readValue = control != null
+                                ? control.GetType().GetMethod("ReadValue", Type.EmptyTypes)
+                                : null;
+                            if (readValue != null)
+                            {
+                                object value = readValue.Invoke(control, null);
+                                return value is Vector2 ? ((Vector2)value).y : 0f;
+                            }
+                        }
+                        else
+                        {
+                            NoteInputSystemUnavailable();
+                        }
+                    }
+                    // current が null 等で取れない場合は旧Inputへ落とす。
                 }
                 catch (Exception)
                 {
                     _useInputSystem = false;
-                    return 0f;
                 }
             }
             if (_legacyBroken) return 0f;
@@ -255,22 +293,33 @@ namespace KuutabiOpenWorld.Player
             {
                 try
                 {
-                    if (_mouseCurrent == null) return false;
-                    _mouse = _mouseCurrent.GetValue(null, null);
-                    if (_mouse == null) return false;
-                    var leftButton = _mouse.GetType().GetProperty("leftButton",
-                        BindingFlags.Public | BindingFlags.Instance);
-                    if (leftButton == null) return false;
-                    var control = leftButton.GetValue(_mouse, null);
-                    if (control == null) return false;
-                    var wasPressed = control.GetType().GetProperty("wasPressedThisFrame",
-                        BindingFlags.Public | BindingFlags.Instance);
-                    return wasPressed != null && (bool)wasPressed.GetValue(control, null);
+                    if (_mouseCurrent != null)
+                    {
+                        _mouse = _mouseCurrent.GetValue(null, null);
+                        if (_mouse != null)
+                        {
+                            var leftButton = _mouse.GetType().GetProperty("leftButton",
+                                BindingFlags.Public | BindingFlags.Instance);
+                            var control = leftButton != null
+                                ? leftButton.GetValue(_mouse, null)
+                                : null;
+                            var wasPressed = control != null
+                                ? control.GetType().GetProperty("wasPressedThisFrame",
+                                    BindingFlags.Public | BindingFlags.Instance)
+                                : null;
+                            if (wasPressed != null)
+                                return (bool)wasPressed.GetValue(control, null);
+                        }
+                        else
+                        {
+                            NoteInputSystemUnavailable();
+                        }
+                    }
+                    // current が null 等で取れない場合は旧Inputへ落とす。
                 }
                 catch (Exception)
                 {
                     _useInputSystem = false;
-                    return false;
                 }
             }
             if (_legacyBroken) return false;

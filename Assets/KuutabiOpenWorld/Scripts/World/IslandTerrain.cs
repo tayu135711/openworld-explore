@@ -140,7 +140,7 @@ namespace KuutabiOpenWorld.World
             h += noise * (0.25f + 0.75f * land) * SmoothStep(0.2f, 2.5f, h);
 
             // 海底が際限なく沈まないよう柔らかく止める
-            if (h < -7.5f) h = -7.5f + (h + 7.5f) * 0.12f;
+            if (h < -7.5f) h = Mathf.Max(-7.5f + (h + 7.5f) * 0.12f, -7.9f);
             return h;
         }
 
@@ -352,8 +352,14 @@ namespace KuutabiOpenWorld.World
                 {
                     float x = (ix / (float)(alphaRes - 1) - 0.5f) * size;
                     float z = (iz / (float)(alphaRes - 1) - 0.5f) * size;
-                    float h = HeightAt(x, z);
-                    float slope = SlopeAt(x, z);
+                    // 高さと傾斜は計算済みの高さグリッドから取る（生成時間の短縮）
+                    float h = heights[iz, ix] * heightRange + KuutabiConfig.TerrainMinHeight;
+                    float cell = size / (res - 1);
+                    float dhx = (heights[iz, Mathf.Min(ix + 1, res - 1)]
+                                 - heights[iz, Mathf.Max(ix - 1, 0)]) * heightRange;
+                    float dhz = (heights[Mathf.Min(iz + 1, res - 1), ix]
+                                 - heights[Mathf.Max(iz - 1, 0), ix]) * heightRange;
+                    float slope = Mathf.Sqrt(dhx * dhx + dhz * dhz) / (2f * cell);
                     float pathD = PathDistanceAt(x, z);
 
                     float sand = 1f - SmoothStep(1.4f, 3.0f, h);

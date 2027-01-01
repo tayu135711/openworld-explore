@@ -34,7 +34,10 @@ namespace KuutabiOpenWorld.World
         public static Material Custom(string shaderName)
         {
             var shader = Shader.Find(shaderName);
-            return shader != null ? new Material(shader) : null;
+            if (shader == null) return null;
+            var mat = new Material(shader);
+            mat.enableInstancing = true;
+            return mat;
         }
 
         public static Material Unlit(Color color, bool transparent = false)

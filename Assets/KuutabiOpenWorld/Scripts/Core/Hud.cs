@@ -64,6 +64,14 @@ namespace KuutabiOpenWorld
                     warnStyle);
                 y += 52f;
             }
+            if (_player != null && _player.Hero != null && _player.Hero.AnyClipsMissing)
+            {
+                GUI.Box(new Rect(10f, y, 560f, 44f),
+                    "主人公の素材は読めましたが、動き（クリップ）が0本です。\n" +
+                    "glTFastの取り込み設定を確認してください。",
+                    warnStyle);
+                y += 52f;
+            }
             if (!string.IsNullOrEmpty(InputReader.Warning))
             {
                 GUI.Box(new Rect(10f, y, 560f, 44f), InputReader.Warning, warnStyle);
