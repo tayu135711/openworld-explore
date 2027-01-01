@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using KuutabiOpenWorld.World;
 
@@ -6,9 +7,27 @@ namespace KuutabiOpenWorld.Player
     /// <summary>
     /// 主人公の移動・ジャンプ・変身（自由切替）・攻撃/技/エモート再生。
     /// フロント担当の所有範囲。数値は KuutabiConfig、クリップ対応は ClipMap を読む。
+    /// 敵システム第一弾（ENEMY-DESIGN.md）では IDamageable を実装し、
+    /// 攻撃の当たり判定もここから前方範囲の IDamageable へ届ける。
     /// </summary>
-    public class PlayerController : MonoBehaviour
+    public class PlayerController : MonoBehaviour, IDamageable
     {
+        // コンボの段（既存42クリップ活用）。左クリック/J連打で順につながる。
+        // 連続攻撃4段（最終段はheavy_slamのfinisherで重くする）
+        private static readonly HeroState[] ComboStates =
+        {
+            HeroState.Attack,
+            HeroState.ClawSwipe,
+            HeroState.Kick,
+            HeroState.HeavySlam,
+        };
+
+        // スキル番号: 0=Eブレス / 1=Qベノムノヴァ / 2=K技
+        private const int SkillBreath = 0;
+        private const int SkillVenomNova = 1;
+        private const int SkillNormal = 2;
+        // 当たり判定で相手の体の半径として足す目安(m)。
+        // 数値の正はKuutabiConfigのため、Core移行依頼中（報告参照）。
         private CharacterController _controller;
         private HeroModel _hero;
         private CameraRig _cameraRig;
@@ -33,12 +52,85 @@ namespace KuutabiOpenWorld.Player
         private float _squash = 1f;
         private float _previousYaw;
         private float _distanceSinceFootstep;
+        private int _comboStep = -1;
+        private bool _comboQueued;
+        private int _queuedSkill = -1;
+        private readonly float[] _skillCooldowns = new float[3];
+        private float _dashTimer;
+        private float _dashCooldownTimer;
+        private bool _dashQueued;
+        private Vector3 _dashDirection = Vector3.forward;
+        private float _ghostTimer;
+        // ベノムノヴァの進行（0=なし、1=溜め、2=ビーム発射後）
+        private int _novaPhase;
+        private float _novaTimer;
+        private Vector3 _novaForward = Vector3.forward;
+        private float _attackFacingTimer;
+        private float _hp = KuutabiConfig.PlayerMaxHp;
+        private float _invincibleTimer;
+        private float _deathTimer;
+        private Vector3 _knockbackVelocity;
+        private readonly Collider[] _attackHits = new Collider[32];
+        private readonly HashSet<IDamageable> _attackTargets = new HashSet<IDamageable>();
+        private readonly List<IDamageable> _damageableCache = new List<IDamageable>();
+        private float _damageableCacheAt = -10f;
+        // エフェクト生成物（上限を持ち、使い終わったら消す）
+        private ParticleSystem _hitParticlesPurple;
+        private ParticleSystem _hitParticlesSpore;
+        private GameObject _beamCore;
+        private GameObject _beamGlow;
+        private Material _beamCoreMaterial;
+        private Material _beamGlowMaterial;
+        private float _beamTimer;
+        private readonly GameObject[] _novaRings = new GameObject[2];
+        private readonly Material[] _novaRingMaterials = new Material[2];
+        private float _novaRingTimer;
+        private Light _novaLight;
+        private readonly List<SporeBomb> _bombs = new List<SporeBomb>();
+        private readonly HashSet<IDamageable> _novaBombHitTargets = new HashSet<IDamageable>();
+        private readonly List<GhostImage> _ghosts = new List<GhostImage>();
+
+        private class SporeBomb
+        {
+            public GameObject Body;
+            public Vector3 Velocity;
+            public bool Active;
+        }
+
+        private class GhostImage
+        {
+            public GameObject Body;
+            public Material Material;
+            public float Timer;
+        }
 
         public bool IsTransforming { get { return _transformTimer > 0f; } }
         public bool IsGrounded { get; private set; }
         public float HorizontalSpeed { get { return _horizontalVelocity.magnitude; } }
 
+        // ---- IDamageable（敵攻撃の受け口） ----
+        public bool IsAlive { get { return _hp > 0f; } }
+        public float Hp { get { return _hp; } }
+        public float MaxHp { get { return KuutabiConfig.PlayerMaxHp; } }
+
         public int Form { get { return _form; } }
+        public bool IsDashing { get { return _dashTimer > 0f; } }
+
+        /// <summary>スキル残り時間の表示文（Hudの目印近くに小さく出す）。</summary>
+        public string SkillCooldownLabel
+        {
+            get
+            {
+                return "Eブレス " + CooldownText(_skillCooldowns[SkillBreath])
+                    + " / Qベノムノヴァ " + CooldownText(_skillCooldowns[SkillVenomNova])
+                    + " / K技 " + CooldownText(_skillCooldowns[SkillNormal]);
+            }
+        }
+
+        private static string CooldownText(float seconds)
+        {
+            return seconds <= 0f ? "OK" : Mathf.CeilToInt(seconds) + "秒";
+        }
         public HeroModel Hero { get { return _hero; } }
 
         public void Init(CameraRig cameraRig)
@@ -64,6 +156,7 @@ namespace KuutabiOpenWorld.Player
 
             BuildTransformEffect();
             BuildDust();
+            BuildEffects();
             _previousYaw = transform.eulerAngles.y;
 
             Cursor.lockState = CursorLockMode.Locked;
@@ -115,10 +208,25 @@ namespace KuutabiOpenWorld.Player
         private void Update()
         {
             float dt = Time.deltaTime;
-            HandleCursorLock();
+            bool justLockedCursor = HandleCursorLock();
+            if (_invincibleTimer > 0f) _invincibleTimer -= dt;
+            if (_attackFacingTimer > 0f) _attackFacingTimer -= dt;
+            if (_dashCooldownTimer > 0f) _dashCooldownTimer -= dt;
+            for (int i = 0; i < _skillCooldowns.Length; i++)
+                if (_skillCooldowns[i] > 0f) _skillCooldowns[i] -= dt;
+            UpdateEffects(dt);
+            if (_deathTimer > 0f)
+            {
+                // death再生中は操作を受け付けず、終わったら浜辺へ復帰する
+                _deathTimer -= dt;
+                _horizontalVelocity = Vector3.zero;
+                _hero.SetLocomotion(0f, dt);
+                if (_deathTimer <= 0f) RespawnAtBeach();
+                return;
+            }
             HandleTransformKey();
             UpdateTransformEffect(dt);
-            HandleActionKeys();
+            HandleActionKeys(justLockedCursor);
 
             // ---- 移動入力（カメラ基準） ----
             var input = Vector2.zero;
@@ -130,6 +238,8 @@ namespace KuutabiOpenWorld.Player
 
             bool running = InputReader.Held(HeroKey.Run);
             float speed = running ? KuutabiConfig.RunSpeed[_form] : KuutabiConfig.WalkSpeed[_form];
+            // 攻撃・技の最中は移動を少し重くする（動きの重み付け）
+            if (IsActionPlaying) speed *= KuutabiConfig.AttackMoveScale;
 
             float yawRad = _cameraRig.Yaw * Mathf.Deg2Rad;
             var forward = new Vector3(Mathf.Sin(yawRad), 0f, Mathf.Cos(yawRad));
@@ -137,19 +247,50 @@ namespace KuutabiOpenWorld.Player
             var moveDir = (forward * input.y + right * input.x);
             if (moveDir.sqrMagnitude > 0.0001f) moveDir.Normalize();
 
-            // 加減速をなめらかにする（空中は効きを弱める）
+            // 右クリックダッシュ（入力方向、無ければカメラ正面へ踏み込む）
+            if (_dashQueued)
+            {
+                _dashQueued = false;
+                TryStartDash(moveDir, forward);
+            }
+            if (_dashTimer > 0f)
+            {
+                _dashTimer -= dt;
+                float dashTotal = KuutabiConfig.DashSeconds[_form];
+                float dashT = 1f - Mathf.Clamp01(_dashTimer / dashTotal);
+                float dashScale = Mathf.Lerp(1f, KuutabiConfig.DashEndSpeedScale, dashT);
+                _horizontalVelocity = _dashDirection
+                    * (KuutabiConfig.DashSpeed[_form] * dashScale);
+                // 残像を短い間隔で残す（上限付きプール）
+                _ghostTimer -= dt;
+                if (_ghostTimer <= 0f)
+                {
+                    _ghostTimer = 0.045f;
+                    SpawnGhost();
+                }
+                if (_dashTimer <= 0f)
+                    _dashCooldownTimer = KuutabiConfig.DashCooldownSeconds;
+            }
+
+            // 加減速をなめらかにする（空中は効きを弱める。ダッシュ中は上書きしない）
             var desiredVelocity = moveDir * (speed * input.magnitude);
             float accelRate = desiredVelocity.sqrMagnitude > _horizontalVelocity.sqrMagnitude
                 ? KuutabiConfig.Acceleration
                 : KuutabiConfig.Deceleration;
             if (!_controller.isGrounded) accelRate *= KuutabiConfig.AirControlScale;
-            _horizontalVelocity = Vector3.MoveTowards(
-                _horizontalVelocity, desiredVelocity, accelRate * dt);
+            if (_dashTimer <= 0f)
+                _horizontalVelocity = Vector3.MoveTowards(
+                    _horizontalVelocity, desiredVelocity, accelRate * dt);
+
+            // 被弾ノックバック（短く減衰する）
+            var horizontal = _horizontalVelocity + _knockbackVelocity;
+            _knockbackVelocity = Vector3.MoveTowards(
+                _knockbackVelocity, Vector3.zero, 30f * dt);
 
             // 深い海へは進めない（浅瀬までは歩ける）。
             // ただし「深くなる向き」だけ止める。すでに深い所にいる場合に
             // 浅い向きの移動まで止めると岸へ戻れなくなるため。
-            var horizontal = _horizontalVelocity;
+            // ノックバックで深い所へ押し込まれた場合も、浅い向きの移動は許可され戻れる。
             if (horizontal.sqrMagnitude > 0.0001f)
             {
                 var next = transform.position + horizontal * dt;
@@ -167,8 +308,20 @@ namespace KuutabiOpenWorld.Player
                 }
             }
 
-            // 向き
-            if (moveDir.sqrMagnitude > 0.0001f)
+            // 向き（ダッシュ中はダッシュ方向、攻撃開始直後はカメラの向きへ寄せる）
+            if (_dashTimer > 0f)
+            {
+                var dashRotation = Quaternion.LookRotation(_dashDirection, Vector3.up);
+                transform.rotation = Quaternion.Slerp(
+                    transform.rotation, dashRotation, dt * KuutabiConfig.TurnSpeed * 2.2f);
+            }
+            else if (_attackFacingTimer > 0f)
+            {
+                var targetRotation = Quaternion.LookRotation(forward, Vector3.up);
+                transform.rotation = Quaternion.Slerp(
+                    transform.rotation, targetRotation, dt * KuutabiConfig.TurnSpeed * 1.6f);
+            }
+            else if (moveDir.sqrMagnitude > 0.0001f)
             {
                 var targetRotation = Quaternion.LookRotation(moveDir, Vector3.up);
                 transform.rotation = Quaternion.Slerp(
@@ -211,7 +364,8 @@ namespace KuutabiOpenWorld.Player
                 _jumpBufferTimer = 0f;
                 _coyoteTimer = 0f;
                 IsGrounded = false;
-                _hero.PlayOneShot(HeroState.Jump);
+                if (!IsActionPlaying)
+                    _hero.PlayOneShot(HeroState.Jump, KuutabiConfig.JumpPlaybackSpeed);
             }
             _verticalVelocity += KuutabiConfig.Gravity * dt;
             _fallSpeed = _verticalVelocity;
@@ -266,14 +420,19 @@ namespace KuutabiOpenWorld.Player
             UpdateAuxiliaryMotion(dt);
         }
 
-        private void HandleCursorLock()
+        /// <summary>
+        /// カーソル固定の競合解消。解除状態での左クリックは固定のみに使い、
+        /// 攻撃にはしない（trueを返す）。固定中の左クリックは攻撃になる。
+        /// Escで解除（Unity標準の解除も併用）。
+        /// </summary>
+        private bool HandleCursorLock()
         {
-            // 旧Inputが無効なプロジェクトでは例外になるため、失敗しても止めない。
-            // その場合マウス視点は効かないが、矢印キーでカメラを回せる。
+            bool justLocked = false;
             if (InputReader.MouseClicked() && Cursor.lockState != CursorLockMode.Locked)
             {
                 Cursor.lockState = CursorLockMode.Locked;
                 Cursor.visible = false;
+                justLocked = true;
             }
             try
             {
@@ -287,6 +446,7 @@ namespace KuutabiOpenWorld.Player
             {
                 // 旧Input無効時はUnity側のEsc解除に任せる
             }
+            return justLocked;
         }
 
         private void HandleTransformKey()
@@ -320,7 +480,10 @@ namespace KuutabiOpenWorld.Player
             _cameraRig.SetForm(_form);
             _transformTimer = KuutabiConfig.TransformEffectSeconds;
             _effect.SetActive(true);
-            _hero.PlayOneShot(HeroState.Roar);
+            _dashTimer = 0f;
+            _novaPhase = 0;
+            ResetCombo();
+            _hero.PlayOneShot(HeroState.Roar, KuutabiConfig.RoarPlaybackSpeed);
             Hud.ShowMessage(_form == 0 ? "第一形態になりました。" : "第二形態になりました。");
         }
 
@@ -378,7 +541,7 @@ namespace KuutabiOpenWorld.Player
             var dustColor = KuutabiConfig.SandColor;
             dustColor.a = 0.35f;
             main.startColor = dustColor;
-            main.maxParticles = 160;
+            main.maxParticles = KuutabiConfig.DustMaxParticles;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             var emission = _dust.emission;
             emission.rateOverTime = 0f;
@@ -454,15 +617,841 @@ namespace KuutabiOpenWorld.Player
             }
         }
 
-        private void HandleActionKeys()
+        /// <summary>攻撃・技の最中か（移動の重み付け・ジャンプ再生の判定用）。</summary>
+        private bool IsActionPlaying
         {
-            if (InputReader.Pressed(HeroKey.Attack)) _hero.PlayOneShot(HeroState.Attack);
-            if (InputReader.Pressed(HeroKey.Skill)) _hero.PlayOneShot(HeroState.Skill);
-            // エモート確認用（数字キー）
-            if (InputReader.Pressed(HeroKey.Emote1)) _hero.PlayOneShot(HeroState.Dance);
-            if (InputReader.Pressed(HeroKey.Emote2)) _hero.PlayOneShot(HeroState.Bow);
-            if (InputReader.Pressed(HeroKey.Emote3)) _hero.PlayOneShot(HeroState.Victory);
-            if (InputReader.Pressed(HeroKey.Emote4)) _hero.PlayOneShot(HeroState.Sleep);
+            get
+            {
+                if (!_hero.IsOneShotPlaying) return false;
+                var state = _hero.OneShotState;
+                return state == HeroState.Skill
+                    || state == HeroState.Breath
+                    || state == HeroState.BeamCharge
+                    || state == HeroState.Throw
+                    || state == HeroState.Dodge
+                    || state == HeroState.Roll
+                    || state == ComboStates[0]
+                    || state == ComboStates[1]
+                    || state == ComboStates[2]
+                    || state == ComboStates[3];
+            }
+        }
+
+        private void ResetCombo()
+        {
+            _comboStep = -1;
+            _comboQueued = false;
+            _queuedSkill = -1;
+        }
+
+        /// <summary>
+        /// 確定割り当て（kani選択）: 左クリック攻撃（連続攻撃）、右クリックダッシュ、
+        /// Eブレス、Qベノムノヴァ、K技、J攻撃。Shift走行・R変身・H説明切替は別経路。
+        /// 解除状態のクリックは固定のみで、攻撃もダッシュもしない。
+        /// </summary>
+        private void HandleActionKeys(bool justLockedCursor)
+        {
+            bool cursorLocked = Cursor.lockState == CursorLockMode.Locked;
+            bool attackPressed = InputReader.Pressed(HeroKey.Attack)
+                || (cursorLocked && !justLockedCursor && InputReader.MouseClicked());
+            bool dashPressed = cursorLocked && !justLockedCursor
+                && InputReader.MouseRightClicked();
+            bool breathPressed = InputReader.Pressed(HeroKey.SkillAlt);
+            bool novaPressed = InputReader.Pressed(HeroKey.SkillNova);
+            bool skillPressed = InputReader.Pressed(HeroKey.Skill);
+
+            // 入力優先順位（QA指摘: 同フレームの二重発生とCD消失の防止）。
+            // 1フレームで成立する主要アクションは1つだけにする。
+            // 優先順位は ダッシュ（回避）> スキル（Qベノムノヴァ > Eブレス > K技）> 攻撃。
+            // 同フレームで負けた入力は破棄し、クールダウンも消費しない
+            // （同時押しは誤操作が多く、次フレームへ回すとダッシュ直後に
+            // 攻撃が暴発して気持ち悪いため。押し直せば通常どおり出る）。
+            // ダッシュが出せない状態（空中・再使用待ち・変身演出中）では
+            // ダッシュ入力で他を握り潰さず、攻撃・スキルを通常どおり処理する。
+            if (dashPressed && CanStartDash())
+            {
+                _dashQueued = true;
+            }
+            else if (novaPressed || breathPressed || skillPressed)
+            {
+                if (novaPressed) QueueSkill(SkillVenomNova);
+                else if (breathPressed) QueueSkill(SkillBreath);
+                else QueueSkill(SkillNormal);
+            }
+            else if (attackPressed)
+            {
+                QueueAttack();
+            }
+            UpdateComboChain();
+
+            // エモート確認用（数字キー）。攻撃中は割り込ませない。
+            if (!IsActionPlaying)
+            {
+                if (InputReader.Pressed(HeroKey.Emote1)) _hero.PlayOneShot(HeroState.Dance);
+                if (InputReader.Pressed(HeroKey.Emote2)) _hero.PlayOneShot(HeroState.Bow);
+                if (InputReader.Pressed(HeroKey.Emote3)) _hero.PlayOneShot(HeroState.Victory);
+                if (InputReader.Pressed(HeroKey.Emote4)) _hero.PlayOneShot(HeroState.Sleep);
+            }
+        }
+
+        /// <summary>
+        /// ダッシュ開始。地上のみ（空中ダッシュなし）。攻撃・技はキャンセルできる。
+        /// 変身演出中と再使用待ち中は出ない。ダッシュ中は短い無敵。
+        /// </summary>
+        /// <summary>今このフレームにダッシュを開始できるか（入力優先順位の判定用）。</summary>
+        private bool CanStartDash()
+        {
+            return _transformTimer <= 0f && _dashTimer <= 0f
+                && _dashCooldownTimer <= 0f && _controller.isGrounded;
+        }
+
+        private void TryStartDash(Vector3 moveDir, Vector3 cameraForward)
+        {
+            if (!CanStartDash()) return;
+
+            _dashDirection = moveDir.sqrMagnitude > 0.0001f ? moveDir : cameraForward;
+            _dashDirection.y = 0f;
+            _dashDirection.Normalize();
+            _dashTimer = KuutabiConfig.DashSeconds[_form];
+            _ghostTimer = 0f;
+            if (_novaPhase == 1)
+            {
+                // ベノムノヴァの溜めをダッシュでキャンセルした場合、
+                // ビーム未発射のためクールダウンは全額戻す（損した感じを残さない）。
+                // 発射後（爆弾飛行中）は消費済みのままにする。
+                _skillCooldowns[SkillVenomNova] = 0f;
+            }
+            _novaPhase = 0; // ダッシュでベノムノヴァの溜めをキャンセルできる
+            ResetCombo();
+            // 第一形態はdodge、巨体の第二形態はrollで重みを出す
+            _hero.PlayOneShot(
+                _form == 0 ? HeroState.Dodge : HeroState.Roll,
+                KuutabiConfig.DashPlaybackSpeed[_form]);
+            _invincibleTimer = Mathf.Max(_invincibleTimer, _dashTimer + 0.05f);
+            EmitSporeBurst(transform.position + Vector3.up * 0.3f, 18, 0.7f);
+        }
+
+        private void QueueAttack()
+        {
+            if (_transformTimer > 0f) return;
+            if (_dashTimer > 0f)
+            {
+                // ダッシュから攻撃へつなげる（気持ちよさ優先でキャンセル可）
+                _dashTimer = 0f;
+                _dashCooldownTimer = KuutabiConfig.DashCooldownSeconds;
+                StartComboStep(0);
+                return;
+            }
+            if (_comboStep < 0 && !IsActionPlaying)
+            {
+                StartComboStep(0);
+            }
+            else if (_comboStep >= 0)
+            {
+                // 先行入力を受け付け、再生の後半で次段へつなぐ
+                _comboQueued = true;
+            }
+        }
+
+        private void QueueSkill(int skill)
+        {
+            if (_transformTimer > 0f) return;
+            if (_skillCooldowns[skill] > 0f)
+            {
+                Hud.ShowMessage(SkillName(skill) + "はあと"
+                    + Mathf.CeilToInt(_skillCooldowns[skill]) + "秒で使えます。");
+                return;
+            }
+            if (_dashTimer > 0f)
+            {
+                _dashTimer = 0f;
+                _dashCooldownTimer = KuutabiConfig.DashCooldownSeconds;
+                StartSkill(skill);
+            }
+            else if (!IsActionPlaying)
+            {
+                StartSkill(skill);
+            }
+            else
+            {
+                _queuedSkill = skill;
+            }
+        }
+
+        private static string SkillName(int skill)
+        {
+            if (skill == SkillBreath) return "ブレス";
+            if (skill == SkillVenomNova) return "ベノムノヴァ";
+            return "技";
+        }
+
+        private void UpdateComboChain()
+        {
+            if (_comboStep < 0 && _queuedSkill < 0) return;
+
+            bool actionPlaying = IsActionPlaying;
+            bool chainPoint = !actionPlaying
+                || _hero.OneShotProgress >= KuutabiConfig.ComboChainRatio;
+            if (!chainPoint) return;
+
+            if (_queuedSkill >= 0)
+            {
+                int skill = _queuedSkill;
+                _queuedSkill = -1;
+                _comboQueued = false;
+                if (_skillCooldowns[skill] <= 0f) StartSkill(skill);
+                return;
+            }
+            if (_comboQueued && _comboStep >= 0)
+            {
+                _comboQueued = false;
+                int nextStep = _comboStep + 1;
+                if (nextStep >= ComboStates.Length) nextStep = 0; // 最終段の後は1段目へ戻る
+                StartComboStep(nextStep);
+                return;
+            }
+            if (!actionPlaying)
+            {
+                ResetCombo();
+            }
+        }
+
+        /// <summary>
+        /// カメラの向き（水平面へ投影）。攻撃・スキルの判定向きの基準。
+        /// 押した時点の体の向きで判定すると、カメラを振り向いた直後に
+        /// 見た目・意図とずれるため（QA指摘）、判定はカメラ方向に合わせる。
+        /// 移動入力があっても攻撃・スキルはカメラ方向を優先する
+        /// （移動自体はカメラ基準のまま。体も開始時にカメラ方向へ向ける）。
+        /// </summary>
+        private Vector3 CameraForward()
+        {
+            if (_cameraRig == null) return transform.forward;
+            float yawRad = _cameraRig.Yaw * Mathf.Deg2Rad;
+            return new Vector3(Mathf.Sin(yawRad), 0f, Mathf.Cos(yawRad));
+        }
+
+        /// <summary>体の向きをカメラ方向へ即座に合わせ、判定と見た目をそろえる。</summary>
+        private void FaceCameraDirection()
+        {
+            var forward = CameraForward();
+            if (forward.sqrMagnitude < 0.0001f) return;
+            transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
+            _attackFacingTimer = 0.35f;
+        }
+
+        private void StartComboStep(int step)
+        {
+            _comboStep = step;
+            FaceCameraDirection();
+            bool finisher = step == ComboStates.Length - 1;
+            _hero.PlayOneShot(ComboStates[step], KuutabiConfig.ComboPlaybackSpeed[step]);
+            float damage = KuutabiConfig.PlayerAttackDamage
+                * Mathf.Pow(KuutabiConfig.PlayerComboDamageScale, step);
+            if (finisher) damage *= KuutabiConfig.ComboFinisherDamageScale;
+            int hits = ApplyAttackHit(damage,
+                KuutabiConfig.PlayerAttackRange * KuutabiConfig.ComboRangeScale[step],
+                KuutabiConfig.ComboHalfAngle[step]);
+            if (hits > 0) OnHitFeedback(finisher);
+        }
+
+        private void StartSkill(int skill)
+        {
+            ResetCombo();
+            FaceCameraDirection();
+            if (skill == SkillBreath)
+            {
+                _skillCooldowns[skill] = KuutabiConfig.BreathCooldownSeconds;
+                _hero.PlayOneShot(HeroState.Breath, KuutabiConfig.BreathPlaybackSpeed);
+                int hits = ApplyAttackHit(KuutabiConfig.BreathDamage,
+                    KuutabiConfig.BreathRange,
+                    KuutabiConfig.BreathHalfAngle);
+                EmitSporeBurst(transform.position + transform.forward * 1.6f
+                    + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.6f), 36, 1.1f);
+                if (hits > 0) OnHitFeedback(false);
+            }
+            else if (skill == SkillVenomNova)
+            {
+                StartVenomNova();
+            }
+            else
+            {
+                _skillCooldowns[skill] = KuutabiConfig.SkillCooldownSeconds;
+                _hero.PlayOneShot(HeroState.Skill, KuutabiConfig.SkillPlaybackSpeed);
+                int hits = ApplyAttackHit(KuutabiConfig.PlayerSkillDamage,
+                    KuutabiConfig.PlayerSkillRange,
+                    KuutabiConfig.PlayerSkillHalfAngle);
+                if (hits > 0) OnHitFeedback(true);
+            }
+        }
+
+        /// <summary>ヒット感: 小さなカメラ揺れ＋主人公側だけの短いヒットストップ。</summary>
+        private void OnHitFeedback(bool heavy)
+        {
+            if (_cameraRig != null)
+                _cameraRig.AddShake(heavy
+                    ? KuutabiConfig.FinisherShakeAmount
+                    : KuutabiConfig.HitShakeAmount);
+            _hero.ApplyHitStop(
+                heavy ? KuutabiConfig.FinisherHitStopSeconds
+                      : KuutabiConfig.HitStopSeconds,
+                KuutabiConfig.HitStopSpeedScale);
+        }
+
+        /// <summary>
+        /// ベノムノヴァ開始（目玉スキル）。流れ: beam_chargeで溜める→
+        /// 紫ビーム発射＋throwで胞子爆弾を放出→着弾で爆発。衝撃波リングも重ねる。
+        /// </summary>
+        private void StartVenomNova()
+        {
+            _skillCooldowns[SkillVenomNova] = KuutabiConfig.VenomNovaCooldownSeconds;
+            // ビーム方向と爆弾放出方向は、押した時点のカメラ方向で固定する
+            _novaForward = CameraForward();
+            _novaForward.y = 0f;
+            if (_novaForward.sqrMagnitude < 0.0001f) _novaForward = Vector3.forward;
+            _novaForward.Normalize();
+            _novaPhase = 1;
+            _novaTimer = KuutabiConfig.VenomNovaChargeSeconds;
+            _novaBombHitTargets.Clear();
+            _hero.PlayOneShot(HeroState.BeamCharge,
+                KuutabiConfig.VenomNovaChargePlaybackSpeed);
+            StartNovaRings();
+            Hud.ShowMessage("ベノムノヴァ！");
+        }
+
+        /// <summary>
+        /// 攻撃の当たり判定（ENEMY-DESIGN.mdの約束）。
+        /// 攻撃開始時に前方扇形範囲の IDamageable へ TakeDamage を呼ぶ。
+        /// 呼び出し箇所はここ一箇所にまとめる。主人公自身と IsAlive=false は除外。
+        /// </summary>
+        private int ApplyAttackHit(float damage, float range, float halfAngleDegrees)
+        {
+            return ApplyAttackHit(damage, range, halfAngleDegrees,
+                transform.position, CameraForward(), null);
+        }
+
+        /// <summary>
+        /// 当たり判定の集約形。中心と向きを指定でき、爆発は半角180度で円形に当てる。
+        /// sharedHitSetを渡すと、複数の爆発で同じ敵へ二重に当てない。
+        /// corridorHalfWidthが0以上なら扇形ではなく、向きの軸からの横距離で当てる
+        /// 回廊判定になる（ベノムノヴァのビーム用。扇形半角12度では長さ9mで
+        /// 横幅約±1.9mとなり見た目より広すぎるため、QA指摘で変更）。
+        /// 戻り値は当たった相手の数（ヒット感の判定用）。
+        /// </summary>
+        private int ApplyAttackHit(float damage, float range, float halfAngleDegrees,
+            Vector3 center, Vector3 facing, HashSet<IDamageable> sharedHitSet,
+            float corridorHalfWidth = -1f)
+        {
+            if (_form == 1) range *= KuutabiConfig.PlayerForm2RangeScale;
+            var origin = center + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.5f);
+            var forward = facing;
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 0.0001f) forward = Vector3.forward;
+            forward.Normalize();
+
+            int hitCount = Physics.OverlapSphereNonAlloc(
+                origin, range, _attackHits,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide);
+            _attackTargets.Clear();
+            for (int i = 0; i < hitCount; i++)
+            {
+                var collider = _attackHits[i];
+                if (collider == null) continue;
+                if (collider.transform.IsChildOf(transform)) continue;
+
+                var toTarget = collider.transform.position - center;
+                toTarget.y = 0f;
+                if (!IsInHitArea(toTarget, forward, range, halfAngleDegrees,
+                        corridorHalfWidth))
+                    continue;
+
+                var target = collider.GetComponentInParent<IDamageable>();
+                if (target == null || target == (IDamageable)this || !target.IsAlive)
+                    continue;
+                if (!_attackTargets.Add(target)) continue; // 同じ相手へ二重に当てない
+                if (sharedHitSet != null && !sharedHitSet.Add(target)) continue;
+                target.TakeDamage(damage, center);
+                EmitHitBurst(collider.transform.position
+                    + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.4f));
+            }
+
+            // コライダを持たない相手（敵モデル等）にも届くよう、登録済みの
+            // IDamageable を距離と扇形で直接調べる。一覧は数秒ごとに更新する。
+            RefreshDamageableCache();
+            foreach (var target in _damageableCache)
+            {
+                if (target == null || target == (IDamageable)this || !target.IsAlive)
+                    continue;
+                if (_attackTargets.Contains(target)) continue;
+                var behaviour = target as MonoBehaviour;
+                if (behaviour == null) continue;
+                var toTarget = behaviour.transform.position - center;
+                toTarget.y = 0f;
+                // 相手の体の半径ぶんを届く距離に足す
+                if (toTarget.magnitude > range + KuutabiConfig.TargetBodyRadius) continue;
+                if (!IsInHitArea(toTarget, forward, range, halfAngleDegrees,
+                        corridorHalfWidth))
+                    continue;
+                _attackTargets.Add(target);
+                if (sharedHitSet != null && !sharedHitSet.Add(target)) continue;
+                target.TakeDamage(damage, center);
+                EmitHitBurst(behaviour.transform.position
+                    + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.4f));
+            }
+            return _attackTargets.Count;
+        }
+
+        /// <summary>
+        /// 相手が判定範囲内か。corridorHalfWidthが0以上なら回廊判定
+        /// （軸方向の距離が0〜range、軸からの横距離が半幅以内。
+        /// 前後とも相手の体の半径ぶんだけ余裕を持つ）。
+        /// それ以外は従来の扇形判定。
+        /// </summary>
+        private static bool IsInHitArea(Vector3 toTarget, Vector3 forward,
+            float range, float halfAngleDegrees, float corridorHalfWidth)
+        {
+            if (corridorHalfWidth >= 0f)
+            {
+                float along = Vector3.Dot(toTarget, forward);
+                if (along < -KuutabiConfig.TargetBodyRadius || along > range + KuutabiConfig.TargetBodyRadius)
+                    return false;
+                var lateral = toTarget - forward * along;
+                return lateral.magnitude <= corridorHalfWidth;
+            }
+            return toTarget.sqrMagnitude <= 0.0001f
+                || Vector3.Angle(forward, toTarget) <= halfAngleDegrees;
+        }
+
+        private void RefreshDamageableCache()
+        {
+            if (Time.time - _damageableCacheAt < 5f && _damageableCache.Count > 0) return;
+            _damageableCacheAt = Time.time;
+            _damageableCache.Clear();
+            foreach (var behaviour in FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None))
+            {
+                var damageable = behaviour as IDamageable;
+                if (damageable != null && damageable != (IDamageable)this)
+                    _damageableCache.Add(damageable);
+            }
+        }
+
+
+        // ================= エフェクト（層の重なりで質を出す） =================
+
+        private static Material MakeAdditiveMaterial(Color color)
+        {
+            var shader = Shader.Find("Universal Render Pipeline/Unlit")
+                ?? Shader.Find("Unlit/Color");
+            var material = new Material(shader);
+            material.color = color;
+            if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
+            material.SetFloat("_Surface", 1f);
+            material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
+            material.SetInt("_ZWrite", 0);
+            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            return material;
+        }
+
+        private static void SetMaterialColor(Material material, Color color)
+        {
+            material.color = color;
+            if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
+        }
+
+        private ParticleSystem BuildBurstParticles(string name, Color color, int maxParticles)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(transform, false);
+            var particles = go.AddComponent<ParticleSystem>();
+            var main = particles.main;
+            main.loop = false;
+            main.playOnAwake = false;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.35f, 0.85f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(1.2f, 4.2f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.06f, 0.22f);
+            main.startColor = color;
+            main.maxParticles = maxParticles;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.gravityModifier = -0.25f; // 胞子らしくふわっと漂う
+            var emission = particles.emission;
+            emission.rateOverTime = 0f;
+            var shape = particles.shape;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.25f;
+            var renderer = particles.GetComponent<ParticleSystemRenderer>();
+            var shader = Shader.Find("Universal Render Pipeline/Particles/Unlit")
+                ?? Shader.Find("Sprites/Default");
+            if (shader != null) renderer.material = MakeAdditiveMaterial(color);
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            return particles;
+        }
+
+        private void BuildEffects()
+        {
+            // ヒット粒子は紫と黄緑の混色を別々に重ねる（単色で薄くしない）
+            _hitParticlesPurple = BuildBurstParticles(
+                "[Kuutabi] HitParticlesPurple", new Color(0.72f, 0.35f, 1f, 0.95f), 260);
+            _hitParticlesSpore = BuildBurstParticles(
+                "[Kuutabi] HitParticlesSpore", new Color(0.62f, 1f, 0.35f, 0.9f), 260);
+
+            // ビームは芯（明るい中心）＋外側グロー（紫の半透明）の二重構造
+            _beamCoreMaterial = MakeAdditiveMaterial(new Color(0.95f, 0.85f, 1f, 0.95f));
+            _beamGlowMaterial = MakeAdditiveMaterial(new Color(0.58f, 0.22f, 1f, 0.38f));
+            _beamCore = BuildBeamCylinder("[Kuutabi] VenomBeamCore", _beamCoreMaterial);
+            _beamGlow = BuildBeamCylinder("[Kuutabi] VenomBeamGlow", _beamGlowMaterial);
+
+            // 衝撃波リングは2枚を時間差で広げる
+            for (int i = 0; i < _novaRings.Length; i++)
+            {
+                _novaRingMaterials[i] = MakeAdditiveMaterial(
+                    i == 0 ? new Color(0.66f, 0.30f, 1f, 0.55f)
+                           : new Color(0.62f, 1f, 0.35f, 0.40f));
+                var ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                ring.name = "[Kuutabi] VenomNovaRing" + i;
+                Object.Destroy(ring.GetComponent<Collider>());
+                var ringRenderer = ring.GetComponent<MeshRenderer>();
+                ringRenderer.sharedMaterial = _novaRingMaterials[i];
+                ringRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                ringRenderer.receiveShadows = false;
+                ring.SetActive(false);
+                _novaRings[i] = ring;
+            }
+
+            var lightGo = new GameObject("[Kuutabi] VenomNovaLight");
+            _novaLight = lightGo.AddComponent<Light>();
+            _novaLight.type = LightType.Point;
+            _novaLight.color = new Color(0.70f, 0.40f, 1f);
+            _novaLight.range = 16f;
+            _novaLight.intensity = 0f;
+
+        }
+
+        private GameObject BuildBeamCylinder(string name, Material material)
+        {
+            var beam = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            beam.name = name;
+            Object.Destroy(beam.GetComponent<Collider>());
+            var renderer = beam.GetComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            beam.SetActive(false);
+            return beam;
+        }
+
+        private void EmitBurst(ParticleSystem particles, Vector3 position, int count, float sizeScale)
+        {
+            if (particles == null || count <= 0) return;
+            var emitParams = new ParticleSystem.EmitParams();
+            emitParams.position = position;
+            emitParams.startSize = 0.14f * sizeScale;
+            particles.Emit(emitParams, count);
+        }
+
+        private void EmitHitBurst(Vector3 position)
+        {
+            int count = KuutabiConfig.HitParticleCount;
+            EmitBurst(_hitParticlesPurple, position, count, 1f);
+            EmitBurst(_hitParticlesSpore, position, count * 2 / 3, 1.25f);
+        }
+
+        private void EmitSporeBurst(Vector3 position, int count, float sizeScale)
+        {
+            EmitBurst(_hitParticlesPurple, position, count / 2, sizeScale);
+            EmitBurst(_hitParticlesSpore, position, count - count / 2, sizeScale * 1.2f);
+        }
+
+        private void SpawnGhost()
+        {
+            // 残像プール（上限6）。カプセル形の半透明像を置いて薄く消す。
+            GhostImage ghost = null;
+            foreach (var candidate in _ghosts)
+                if (candidate.Timer <= 0f) { ghost = candidate; break; }
+            if (ghost == null)
+            {
+                if (_ghosts.Count >= 6) return;
+                var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                body.name = "[Kuutabi] DashGhost";
+                Object.Destroy(body.GetComponent<Collider>());
+                var material = MakeAdditiveMaterial(new Color(0.62f, 0.35f, 1f, 0.35f));
+                var renderer = body.GetComponent<MeshRenderer>();
+                renderer.sharedMaterial = material;
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                ghost = new GhostImage { Body = body, Material = material };
+                _ghosts.Add(ghost);
+            }
+            float height = KuutabiConfig.FormHeight[_form];
+            ghost.Body.transform.position = transform.position + Vector3.up * (height * 0.5f);
+            ghost.Body.transform.rotation = transform.rotation;
+            ghost.Body.transform.localScale = new Vector3(
+                KuutabiConfig.FormRadius[_form] * 2f, height * 0.5f,
+                KuutabiConfig.FormRadius[_form] * 2f);
+            ghost.Timer = 0.28f;
+            ghost.Body.SetActive(true);
+        }
+
+        private void StartNovaRings()
+        {
+            _novaRingTimer = KuutabiConfig.VenomNovaEffectSeconds;
+            foreach (var ring in _novaRings) ring.SetActive(true);
+        }
+
+        private void FireVenomBeam()
+        {
+            float rangeScale = _form == 1 ? KuutabiConfig.PlayerForm2RangeScale : 1f;
+            float length = KuutabiConfig.VenomNovaBeamLength * rangeScale;
+            var origin = transform.position
+                + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.62f)
+                + _novaForward * 0.6f;
+            var center = origin + _novaForward * (length * 0.5f);
+            var rotation = Quaternion.FromToRotation(Vector3.up, _novaForward);
+            float radius = KuutabiConfig.VenomNovaBeamRadius[_form];
+            PlaceBeam(_beamGlow, center, rotation, radius * 2.4f, length);
+            PlaceBeam(_beamCore, center, rotation, radius, length);
+            _beamTimer = KuutabiConfig.VenomNovaBeamSeconds;
+            SetMaterialColor(_beamCoreMaterial, new Color(0.95f, 0.85f, 1f, 0.95f));
+            SetMaterialColor(_beamGlowMaterial, new Color(0.58f, 0.22f, 1f, 0.38f));
+
+            // 発射口の閃光と着弾点の火花、短時間の点光源で光の当たり感を出す
+            EmitSporeBurst(origin, 30, 1.1f);
+            EmitSporeBurst(origin + _novaForward * length, 42, 1.5f);
+            _novaLight.transform.position = origin + _novaForward * (length * 0.4f);
+            _novaLight.intensity = 90f;
+            if (_cameraRig != null) _cameraRig.AddShake(0.05f);
+
+            // 判定は見た目の幅に合わせる回廊判定（QA指摘）。
+            // 半幅 = 外側グローの見た目半径（芯半径×2.4）+ 相手の体の半径。
+            // 第一形態: 0.22×2.4+0.6 = 約1.13m（長さ9mで半角約7度相当）。
+            // 第二形態: 0.42×2.4+0.6 = 約1.61m（長さ約17mで半角約5度相当）。
+            // 数値はKuutabiConfig集約（VenomNovaBeamCorridorScale / TargetBodyRadius）。
+            float corridorHalfWidth = radius * KuutabiConfig.VenomNovaBeamCorridorScale + KuutabiConfig.TargetBodyRadius;
+            int hits = ApplyAttackHit(KuutabiConfig.VenomNovaBeamDamage,
+                KuutabiConfig.VenomNovaBeamLength,
+                180f,
+                transform.position, _novaForward, null, corridorHalfWidth);
+            if (hits > 0) OnHitFeedback(true);
+        }
+
+        private static void PlaceBeam(GameObject beam, Vector3 center,
+            Quaternion rotation, float radius, float length)
+        {
+            beam.transform.position = center;
+            beam.transform.rotation = rotation;
+            beam.transform.localScale = new Vector3(radius * 2f, length * 0.5f, radius * 2f);
+            beam.SetActive(true);
+        }
+
+        private void ReleaseSporeBombs()
+        {
+            int count = KuutabiConfig.VenomNovaBombCount[_form];
+            float spread = KuutabiConfig.VenomNovaBombSpread
+                * (_form == 1 ? KuutabiConfig.PlayerForm2RangeScale : 1f);
+            var origin = transform.position
+                + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.8f);
+            for (int i = 0; i < count; i++)
+            {
+                // 前方を中心に扇状へ散らす（決定的な角度＋距離のばらつき）
+                float angle = (i - (count - 1) * 0.5f) * 26f;
+                var dir = Quaternion.Euler(0f, angle, 0f) * _novaForward;
+                float distance = spread * (0.55f + 0.45f * ((i * 37 % 10) / 9f));
+                var target = transform.position + dir * distance;
+                target.y = IslandTerrain.HeightAt(target.x, target.z);
+                SpawnBomb(origin, target);
+            }
+        }
+
+        private void SpawnBomb(Vector3 origin, Vector3 target)
+        {
+            SporeBomb bomb = null;
+            foreach (var candidate in _bombs)
+                if (!candidate.Active) { bomb = candidate; break; }
+            if (bomb == null)
+            {
+                if (_bombs.Count >= 10) return; // 生成物の上限
+                var body = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                body.name = "[Kuutabi] SporeBomb";
+                Object.Destroy(body.GetComponent<Collider>());
+                var renderer = body.GetComponent<MeshRenderer>();
+                renderer.sharedMaterial = MakeAdditiveMaterial(new Color(0.62f, 0.95f, 0.35f, 0.95f));
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                // 軌跡（残像の粒子列代わりのトレイル）
+                var trail = body.AddComponent<TrailRenderer>();
+                trail.time = 0.38f;
+                trail.startWidth = 0.30f;
+                trail.endWidth = 0.02f;
+                trail.material = MakeAdditiveMaterial(new Color(0.66f, 0.35f, 1f, 0.55f));
+                trail.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                bomb = new SporeBomb { Body = body };
+                _bombs.Add(bomb);
+            }
+            float flight = KuutabiConfig.VenomNovaBombFlightSeconds;
+            var delta = target - origin;
+            // 放物線: 水平は等速、上下は重力と釣り合う初速
+            bomb.Velocity = new Vector3(
+                delta.x / flight,
+                delta.y / flight - KuutabiConfig.Gravity * flight * 0.5f,
+                delta.z / flight);
+            bomb.Body.transform.position = origin;
+            float size = _form == 1 ? 0.55f : 0.38f;
+            bomb.Body.transform.localScale = new Vector3(size, size, size);
+            bomb.Active = true;
+            bomb.Body.SetActive(true);
+            var bombTrail = bomb.Body.GetComponent<TrailRenderer>();
+            if (bombTrail != null) bombTrail.Clear();
+        }
+
+        private void ExplodeBomb(SporeBomb bomb)
+        {
+            bomb.Active = false;
+            var center = bomb.Body.transform.position;
+            bomb.Body.SetActive(false);
+            // 爆発: 混色粒子＋衝撃波リング＋点光源の閃光を重ねる
+            EmitSporeBurst(center + Vector3.up * 0.3f,
+                KuutabiConfig.VenomNovaParticleCount, 1.6f);
+            _novaLight.transform.position = center + Vector3.up * 0.6f;
+            _novaLight.intensity = Mathf.Max(_novaLight.intensity, 70f);
+            if (_cameraRig != null) _cameraRig.AddShake(0.035f);
+            // 円形範囲。同じ敵への爆発ダメージは1回まで（ビームとは重なってよい）
+            int hits = ApplyAttackHit(KuutabiConfig.VenomNovaBombDamage,
+                KuutabiConfig.VenomNovaBombRadius,
+                180f, center, Vector3.forward, _novaBombHitTargets);
+            if (hits > 0) OnHitFeedback(true);
+        }
+
+        private void UpdateEffects(float dt)
+        {
+            // ベノムノヴァの進行: 溜め→ビーム発射＋爆弾放出
+            if (_novaPhase == 1)
+            {
+                _novaTimer -= dt;
+                EmitSporeBurst(transform.position
+                    + Vector3.up * (KuutabiConfig.FormHeight[_form] * 0.7f), 2, 0.9f);
+                if (_novaTimer <= 0f)
+                {
+                    _novaPhase = 0;
+                    FireVenomBeam();
+                    _hero.PlayOneShot(HeroState.Throw,
+                        KuutabiConfig.VenomNovaThrowPlaybackSpeed);
+                    ReleaseSporeBombs();
+                }
+            }
+
+            // ビームの減衰（芯は速く、グローはゆっくり薄くなる）
+            if (_beamTimer > 0f)
+            {
+                _beamTimer -= dt;
+                float t = Mathf.Clamp01(_beamTimer / KuutabiConfig.VenomNovaBeamSeconds);
+                SetMaterialColor(_beamCoreMaterial,
+                    new Color(0.95f, 0.85f, 1f, 0.95f * t));
+                SetMaterialColor(_beamGlowMaterial,
+                    new Color(0.58f, 0.22f, 1f, 0.38f * Mathf.Sqrt(t)));
+                if (_beamTimer <= 0f)
+                {
+                    _beamCore.SetActive(false);
+                    _beamGlow.SetActive(false);
+                }
+            }
+
+            // 衝撃波リング2枚を時間差で拡大し、薄く消す
+            if (_novaRingTimer > 0f)
+            {
+                _novaRingTimer -= dt;
+                float total = KuutabiConfig.VenomNovaEffectSeconds;
+                for (int i = 0; i < _novaRings.Length; i++)
+                {
+                    float delay = i * 0.14f;
+                    float elapsed = total - _novaRingTimer - delay;
+                    float t = Mathf.Clamp01(elapsed / (total - delay));
+                    float radius = Mathf.Lerp(0.6f,
+                        KuutabiConfig.VenomNovaBombSpread * 1.15f, t);
+                    var ring = _novaRings[i];
+                    ring.transform.position = transform.position + Vector3.up * 0.18f;
+                    ring.transform.localScale = new Vector3(radius * 2f, 0.10f, radius * 2f);
+                    var color = i == 0
+                        ? new Color(0.66f, 0.30f, 1f, 0.55f * (1f - t))
+                        : new Color(0.62f, 1f, 0.35f, 0.40f * (1f - t));
+                    SetMaterialColor(_novaRingMaterials[i], color);
+                }
+                if (_novaRingTimer <= 0f)
+                    foreach (var ring in _novaRings) ring.SetActive(false);
+            }
+
+            // 胞子爆弾の飛行と着弾
+            foreach (var bomb in _bombs)
+            {
+                if (!bomb.Active) continue;
+                bomb.Velocity += Vector3.up * (KuutabiConfig.Gravity * dt);
+                bomb.Body.transform.position += bomb.Velocity * dt;
+                var pos = bomb.Body.transform.position;
+                if (pos.y <= IslandTerrain.HeightAt(pos.x, pos.z) + 0.2f)
+                    ExplodeBomb(bomb);
+            }
+
+            // 残像の減衰
+            foreach (var ghost in _ghosts)
+            {
+                if (ghost.Timer <= 0f) continue;
+                ghost.Timer -= dt;
+                float alpha = 0.35f * Mathf.Clamp01(ghost.Timer / 0.28f);
+                SetMaterialColor(ghost.Material, new Color(0.62f, 0.35f, 1f, alpha));
+                if (ghost.Timer <= 0f) ghost.Body.SetActive(false);
+            }
+
+            if (_novaLight != null && _novaLight.intensity > 0f)
+                _novaLight.intensity = Mathf.Max(0f, _novaLight.intensity - 320f * dt);
+        }
+
+        /// <summary>
+        /// 被弾の受け口（IDamageable）。敵攻撃の当たりタイミングで呼ばれる。
+        /// hitクリップ＋小さなノックバック＋短い無敵時間。HP0でdeath→浜辺復帰。
+        /// </summary>
+        public void TakeDamage(float amount, Vector3 fromPosition)
+        {
+            if (!IsAlive || _deathTimer > 0f || _invincibleTimer > 0f) return;
+            if (amount <= 0f) return;
+
+            _hp = Mathf.Max(0f, _hp - amount);
+            _invincibleTimer = KuutabiConfig.PlayerInvincibleSeconds;
+
+            var away = transform.position - fromPosition;
+            away.y = 0f;
+            if (away.sqrMagnitude < 0.0001f) away = -transform.forward;
+            _knockbackVelocity = away.normalized * KuutabiConfig.PlayerKnockbackSpeed;
+
+            if (_hp <= 0f)
+            {
+                _dashTimer = 0f;
+                _novaPhase = 0;
+                ResetCombo();
+                _hero.PlayOneShot(HeroState.Death);
+                _deathTimer = KuutabiConfig.PlayerDeathRespawnSeconds;
+                Hud.ShowMessage("やられてしまいました。浜辺へ戻ります。");
+                return;
+            }
+
+            if (!IsActionPlaying)
+                _hero.PlayOneShot(HeroState.Hit, 1.4f);
+            Hud.ShowMessage("ダメージを受けた（HP " + Mathf.CeilToInt(_hp)
+                + " / " + Mathf.CeilToInt(MaxHp) + "）");
+        }
+
+        private void RespawnAtBeach()
+        {
+            var spawn = KuutabiConfig.SpawnPosition;
+            _controller.enabled = false;
+            transform.position = new Vector3(
+                spawn.x, IslandTerrain.HeightAt(spawn.x, spawn.z) + 0.5f, spawn.z);
+            _controller.enabled = true;
+            _verticalVelocity = 0f;
+            _horizontalVelocity = Vector3.zero;
+            _knockbackVelocity = Vector3.zero;
+            _hp = MaxHp;
+            _invincibleTimer = KuutabiConfig.PlayerInvincibleSeconds;
+            ResetCombo();
+            Hud.ShowMessage("浜辺へ戻りました。");
         }
     }
 }

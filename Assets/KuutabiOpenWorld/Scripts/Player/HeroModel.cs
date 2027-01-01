@@ -26,7 +26,13 @@ namespace KuutabiOpenWorld.Player
                 new Dictionary<HeroState, AnimationClip>();
             public AnimationClipPlayable OneShot;
             public bool HasOneShot;
+            public HeroState OneShotState;
+            public float OneShotStartedAt;
             public float OneShotEndsAt;
+            public float OneShotDuration;
+            public float OneShotFadeIn;
+            public float OneShotFadeOut;
+            public float OneShotWeight;
         }
 
         private static readonly string[] ResourcePaths =
@@ -40,10 +46,40 @@ namespace KuutabiOpenWorld.Player
         private int _currentForm;
         private float _bobPhase;
         private bool _usingFallbackMotion;
+        private float _smoothedSpeedRatio;
+        private float _oneShotBaseSpeed = 1f;
+        private float _hitStopUntil;
 
         public bool AnyAssetLoaded { get; private set; }
         public bool AnyClipsMissing { get; private set; }
         public string LoadSummary { get; private set; } = "";
+
+        /// <summary>一回再生（攻撃・技・ジャンプ等）が再生中か。コンボのつながり判定用。</summary>
+        public bool IsOneShotPlaying
+        {
+            get
+            {
+                var rig = _forms[_currentForm];
+                return rig != null && rig.HasOneShot && Time.time < rig.OneShotEndsAt;
+            }
+        }
+
+        /// <summary>再生中の一回再生の状態。再生中でなければ Idle を返す。</summary>
+        public HeroState OneShotState
+        {
+            get { return IsOneShotPlaying ? _forms[_currentForm].OneShotState : HeroState.Idle; }
+        }
+
+        /// <summary>一回再生の進み具合（0〜1）。コンボ先行入力の判定用。</summary>
+        public float OneShotProgress
+        {
+            get
+            {
+                var rig = _forms[_currentForm];
+                if (rig == null || !rig.HasOneShot || rig.OneShotDuration <= 0f) return 1f;
+                return Mathf.Clamp01((Time.time - rig.OneShotStartedAt) / rig.OneShotDuration);
+            }
+        }
 
         public void Init(Transform visualRoot)
         {
@@ -83,6 +119,7 @@ namespace KuutabiOpenWorld.Player
             {
                 rig.Root = Instantiate(prefab, _visualRoot);
                 rig.LoadedFromAsset = true;
+                DeepenMaterials(rig.Root);
             }
             else
             {
@@ -105,6 +142,67 @@ namespace KuutabiOpenWorld.Player
 
             SetupPlayables(rig, form);
             return rig;
+        }
+
+        /// <summary>
+        /// 主人公の色が薄く見える対策。マテリアルを複製してから彩度を上げ明度を少し下げ、
+        /// 共有マテリアル（素材アセット）は変更しない。発光部（glow系・エミッション有り）と
+        /// 半透明マテリアルは潰さないよう触らない。
+        /// </summary>
+        private static void DeepenMaterials(GameObject root)
+        {
+            var clones = new Dictionary<Material, Material>();
+            foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+            {
+                var materials = renderer.sharedMaterials;
+                bool changed = false;
+                for (int i = 0; i < materials.Length; i++)
+                {
+                    var source = materials[i];
+                    if (source == null) continue;
+                    Material clone;
+                    if (!clones.TryGetValue(source, out clone))
+                    {
+                        clone = DeepenMaterial(source);
+                        clones[source] = clone;
+                    }
+                    if (clone != null && clone != source)
+                    {
+                        materials[i] = clone;
+                        changed = true;
+                    }
+                }
+                if (changed) renderer.sharedMaterials = materials;
+            }
+        }
+
+        private static Material DeepenMaterial(Material source)
+        {
+            string name = source.name.ToLowerInvariant();
+            if (name.Contains("glow") || name.Contains("emissive")) return null;
+            if (source.HasProperty("_EmissionColor") &&
+                source.GetColor("_EmissionColor").maxColorComponent > 0.05f)
+                return null;
+
+            string colorProperty = source.HasProperty("_BaseColor") ? "_BaseColor"
+                : source.HasProperty("_Color") ? "_Color" : null;
+            if (colorProperty == null) return null;
+            var color = source.GetColor(colorProperty);
+            if (color.a < 0.99f) return null; // 半透明は触らない
+
+            float hue, saturation, value;
+            Color.RGBToHSV(color, out hue, out saturation, out value);
+            saturation = Mathf.Clamp01(saturation * KuutabiConfig.HeroSaturationScale);
+            value = Mathf.Clamp01(value * KuutabiConfig.HeroValueScale);
+            var deepened = Color.HSVToRGB(hue, saturation, value);
+            deepened.a = color.a;
+
+            var clone = new Material(source);
+            clone.name = source.name + " (KuutabiDeepened)";
+            clone.SetColor(colorProperty, deepened);
+            if (colorProperty != "_Color" && clone.HasProperty("_Color"))
+                clone.SetColor("_Color", deepened);
+            return clone;
         }
 
         private GameObject BuildPlaceholder(int form)
@@ -208,6 +306,24 @@ namespace KuutabiOpenWorld.Player
         /// <summary>移動速度に応じた idle/walk/run ブレンド。speedRatio: 0=停止, 0.5=歩行, 1=走行の目安。</summary>
         public void SetLocomotion(float speedRatio, float deltaTime)
         {
+            // ヒットストップが終わったら一回再生の速度を戻す
+            if (_hitStopUntil > 0f && Time.time >= _hitStopUntil)
+            {
+                _hitStopUntil = 0f;
+                var currentRig = _forms[_currentForm];
+                if (currentRig != null && currentRig.HasOneShot && currentRig.OneShot.IsValid())
+                    currentRig.OneShot.SetSpeed(_oneShotBaseSpeed);
+            }
+            // 開始・停止をなめらかにする（停止は少しゆっくり戻す）。
+            // ブレンド重みと再生速度は平滑化後の値でそろえ、足滑りを抑える。
+            float smoothRate = speedRatio > _smoothedSpeedRatio
+                ? KuutabiConfig.LocomotionSmoothUp
+                : KuutabiConfig.LocomotionSmoothDown;
+            _smoothedSpeedRatio = Mathf.Lerp(
+                _smoothedSpeedRatio, speedRatio,
+                1f - Mathf.Exp(-smoothRate * deltaTime));
+            speedRatio = _smoothedSpeedRatio;
+
             var rig = _forms[_currentForm];
             bool hasWalk = rig.Locomotion.ContainsKey(HeroState.Walk);
             bool hasRun = rig.Locomotion.ContainsKey(HeroState.Run);
@@ -233,12 +349,27 @@ namespace KuutabiOpenWorld.Player
                 if (!hasRun) { walkW += runW; runW = 0f; }
                 if (!hasIdle) { walkW += idleW; idleW = 0f; }
 
-                bool oneShotPlaying = rig.HasOneShot && Time.time < rig.OneShotEndsAt;
-                float locomotionScale = oneShotPlaying ? 0f : 1f;
+                // 一回再生の入り・戻りをフェードでつなぐ（重みの瞬時切り替えをしない）。
+                // コンボで次の段へ差し替わるときは重みを保ったままつながる。
+                float oneShotTarget = 0f;
+                if (rig.HasOneShot && Time.time < rig.OneShotEndsAt)
+                {
+                    float remaining = rig.OneShotEndsAt - Time.time;
+                    oneShotTarget = rig.OneShotFadeOut > 0f
+                        ? Mathf.Clamp01(remaining / rig.OneShotFadeOut)
+                        : 1f;
+                }
+                float fadeSeconds = oneShotTarget > rig.OneShotWeight
+                    ? Mathf.Max(0.01f, rig.OneShotFadeIn)
+                    : Mathf.Max(0.01f, rig.OneShotFadeOut);
+                rig.OneShotWeight = Mathf.MoveTowards(
+                    rig.OneShotWeight, oneShotTarget, deltaTime / fadeSeconds);
+
+                float locomotionScale = 1f - rig.OneShotWeight;
                 rig.Mixer.SetInputWeight(0, idleW * locomotionScale);
                 rig.Mixer.SetInputWeight(1, walkW * locomotionScale);
                 rig.Mixer.SetInputWeight(2, runW * locomotionScale);
-                rig.Mixer.SetInputWeight(3, oneShotPlaying ? 1f : 0f);
+                rig.Mixer.SetInputWeight(3, rig.OneShotWeight);
 
                 // 歩幅に合わせた再生速度（足滑り対策）。
                 // speedRatio 0.5=歩行速度、1=走行速度の目安に合わせる。
@@ -289,8 +420,11 @@ namespace KuutabiOpenWorld.Player
             }
         }
 
-        /// <summary>attack / skill / jump / roar / エモート等を一回再生する。クリップが無ければ何もしない。</summary>
-        public bool PlayOneShot(HeroState state)
+        /// <summary>
+        /// attack / skill / jump / roar / エモート等を一回再生する。クリップが無ければ何もしない。
+        /// 入り・戻りは SetLocomotion 側でフェードする。playbackSpeed で再生速度を調整できる。
+        /// </summary>
+        public bool PlayOneShot(HeroState state, float playbackSpeed = 1f)
         {
             var rig = _forms[_currentForm];
             AnimationClip clip;
@@ -307,11 +441,21 @@ namespace KuutabiOpenWorld.Player
                 rig.OneShot.SetApplyFootIK(false);
                 rig.Graph.Connect(rig.OneShot, 0, rig.Mixer, 3);
                 rig.OneShot.SetTime(0);
+                _oneShotBaseSpeed = Mathf.Max(0.1f, playbackSpeed);
+                _hitStopUntil = 0f;
+                rig.OneShot.SetSpeed(_oneShotBaseSpeed);
                 rig.OneShot.Play();
                 rig.HasOneShot = true;
+                rig.OneShotState = state;
                 float duration = ClipMap.Info(state).DurationSeconds;
                 if (duration <= 0f) duration = clip.length;
+                duration /= Mathf.Max(0.1f, playbackSpeed);
+                rig.OneShotDuration = duration;
+                rig.OneShotStartedAt = Time.time;
                 rig.OneShotEndsAt = Time.time + duration;
+                rig.OneShotFadeIn = KuutabiConfig.OneShotFadeInSeconds;
+                rig.OneShotFadeOut = Mathf.Min(
+                    KuutabiConfig.OneShotFadeOutSeconds, duration * 0.5f);
                 return true;
             }
             catch (System.Exception)
@@ -319,6 +463,22 @@ namespace KuutabiOpenWorld.Player
                 rig.HasOneShot = false;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// ヒットストップ。当たった瞬間に主人公の一回再生だけを一瞬遅らせる
+        /// （全体の時間は止めないため、敵のhit反応とは競合しない）。
+        /// </summary>
+        public void ApplyHitStop(float seconds, float speedScale)
+        {
+            var rig = _forms[_currentForm];
+            if (rig == null || !rig.HasOneShot || !rig.OneShot.IsValid()) return;
+            if (seconds <= 0f) return;
+            rig.OneShot.SetSpeed(Mathf.Max(0.01f, _oneShotBaseSpeed * speedScale));
+            _hitStopUntil = Time.time + seconds;
+            // 遅れたぶんだけ終了時刻を後ろへずらす（つなぎ判定がずれないように）
+            rig.OneShotEndsAt += seconds * (1f - Mathf.Clamp01(speedScale));
+            rig.OneShotDuration += seconds * (1f - Mathf.Clamp01(speedScale));
         }
 
         private void OnDestroy()

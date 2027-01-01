@@ -97,12 +97,22 @@ namespace KuutabiOpenWorld.World
                         Mathf.Sin(phi) * Mathf.Sin(theta) * r);
                 }
             }
+            // 頂点色で上下の明暗を持たせる（上面は明るく、下面は暗く）。
+            // Litマテリアルでも色が乗る環境では樹冠の立体感になり、
+            // 乗らない環境でも害はない。
             for (int j = 0; j < lat; j++)
             {
                 for (int i = 0; i < lon; i++)
                 {
                     int next = (i + 1) % lon;
-                    b.Quad(points[j, i], points[j, next], points[j + 1, next], points[j + 1, i]);
+                    float topShade = 1.12f - j / (float)lat * 0.42f;
+                    float bottomShade = 1.12f - (j + 1) / (float)lat * 0.42f;
+                    var topCol = new Color(topShade, topShade, topShade);
+                    var bottomCol = new Color(bottomShade, bottomShade, bottomShade);
+                    b.Tri(points[j, i], points[j, next], points[j + 1, next],
+                        Vector2.zero, Vector2.zero, Vector2.zero, topCol, topCol, bottomCol);
+                    b.Tri(points[j, i], points[j + 1, next], points[j + 1, i],
+                        Vector2.zero, Vector2.zero, Vector2.zero, topCol, bottomCol, bottomCol);
                 }
             }
             return b.ToMesh("KuutabiBlob");
@@ -119,18 +129,18 @@ namespace KuutabiOpenWorld.World
         {
             var b = new Builder();
             var rng = new System.Random(seed);
-            const int blades = 5;
+            const int blades = 7;
             for (int i = 0; i < blades; i++)
             {
                 float angle = i / (float)blades * Mathf.PI * 2f + (float)rng.NextDouble() * 0.6f;
                 var dir = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle));
-                var side = new Vector3(-dir.z, 0f, dir.x) * 0.055f;
+                var side = new Vector3(-dir.z, 0f, dir.x) * 0.075f;
                 float lean = 0.12f + (float)rng.NextDouble() * 0.16f;
                 float h = height * (0.8f + (float)rng.NextDouble() * 0.45f);
                 var baseCenter = dir * 0.05f;
                 var tip = baseCenter + dir * lean + Vector3.up * h;
-                var rootCol = new Color(0.55f, 0.62f, 0.55f);
-                var tipCol = new Color(1.15f, 1.20f, 0.95f);
+                var rootCol = new Color(0.42f, 0.52f, 0.42f);
+                var tipCol = new Color(1.22f, 1.28f, 0.98f);
                 b.Tri(baseCenter - side, baseCenter + side, tip,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 1f),
                     rootCol, rootCol, tipCol);
@@ -241,7 +251,7 @@ namespace KuutabiOpenWorld.World
                 b.Tri(baseCenter - side * 0.02f, baseCenter + side * 0.02f, head,
                     new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 1f),
                     stemCol, stemCol, Color.white);
-                float r = 0.09f;
+                float r = 0.13f;
                 b.Tri(head - side * r, head + side * r, head + Vector3.up * r,
                     Vector2.zero, Vector2.zero, Vector2.zero,
                     Color.white, Color.white, Color.white);

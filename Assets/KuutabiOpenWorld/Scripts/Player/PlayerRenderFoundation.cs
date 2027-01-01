@@ -81,8 +81,17 @@ namespace KuutabiOpenWorld.Player
             camera.allowHDR = true;
             camera.allowMSAA = true;
             camera.nearClipPlane = 0.1f;
-            camera.farClipPlane = 900f;
+            // 実機FPS279と余裕があるため質優先。ただし描画距離には上限を明示する
+            // （島512m四方＋外海の水平線が見える範囲。数値はCore移行依頼中）。
+            camera.farClipPlane = KuutabiConfig.CameraFarClip;
             camera.backgroundColor = KuutabiConfig.SkyHorizon;
+
+            // 軽量化の上限: MSAAと影距離が際限なく上がらないようにする。
+            // 影距離はWorld側の設定を上書きせず、上限を超えた場合だけ戻す。
+            if (QualitySettings.antiAliasing > KuutabiConfig.MsaaCap)
+                QualitySettings.antiAliasing = KuutabiConfig.MsaaCap;
+            if (QualitySettings.shadowDistance > KuutabiConfig.ShadowDistanceCap)
+                QualitySettings.shadowDistance = KuutabiConfig.ShadowDistanceCap;
         }
 
         private void ApplyVolume()

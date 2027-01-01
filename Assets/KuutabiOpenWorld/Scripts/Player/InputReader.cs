@@ -8,8 +8,8 @@ namespace KuutabiOpenWorld.Player
     public enum HeroKey
     {
         Forward, Back, Left, Right, Run, Jump, Transform,
-        Attack, Skill, Emote1, Emote2, Emote3, Emote4,
-        CameraLeft, CameraRight, CameraUp, CameraDown,
+        Attack, Skill, SkillAlt, SkillNova, Emote1, Emote2, Emote3, Emote4,
+        CameraLeft, CameraRight, CameraUp, CameraDown, Fullscreen, ToggleHelp,
     }
 
     /// <summary>
@@ -48,6 +48,8 @@ namespace KuutabiOpenWorld.Player
                 { HeroKey.Transform, "rKey" },
                 { HeroKey.Attack, "jKey" },
                 { HeroKey.Skill, "kKey" },
+                { HeroKey.SkillAlt, "eKey" },
+                { HeroKey.SkillNova, "qKey" },
                 { HeroKey.Emote1, "digit1Key" },
                 { HeroKey.Emote2, "digit2Key" },
                 { HeroKey.Emote3, "digit3Key" },
@@ -56,6 +58,8 @@ namespace KuutabiOpenWorld.Player
                 { HeroKey.CameraRight, "rightArrowKey" },
                 { HeroKey.CameraUp, "upArrowKey" },
                 { HeroKey.CameraDown, "downArrowKey" },
+                { HeroKey.Fullscreen, "f11Key" },
+                { HeroKey.ToggleHelp, "hKey" },
             };
 
         private static readonly Dictionary<HeroKey, KeyCode> LegacyKeys =
@@ -70,6 +74,8 @@ namespace KuutabiOpenWorld.Player
                 { HeroKey.Transform, KeyCode.R },
                 { HeroKey.Attack, KeyCode.J },
                 { HeroKey.Skill, KeyCode.K },
+                { HeroKey.SkillAlt, KeyCode.E },
+                { HeroKey.SkillNova, KeyCode.Q },
                 { HeroKey.Emote1, KeyCode.Alpha1 },
                 { HeroKey.Emote2, KeyCode.Alpha2 },
                 { HeroKey.Emote3, KeyCode.Alpha3 },
@@ -78,6 +84,8 @@ namespace KuutabiOpenWorld.Player
                 { HeroKey.CameraRight, KeyCode.RightArrow },
                 { HeroKey.CameraUp, KeyCode.UpArrow },
                 { HeroKey.CameraDown, KeyCode.DownArrow },
+                { HeroKey.Fullscreen, KeyCode.F11 },
+                { HeroKey.ToggleHelp, KeyCode.H },
             };
 
         private static void EnsureInitialized()
@@ -285,8 +293,19 @@ namespace KuutabiOpenWorld.Player
             }
         }
 
-        /// <summary>マウス左クリックがこのフレームに押されたか（カーソル固定の再開用）。</summary>
+        /// <summary>マウス左クリックがこのフレームに押されたか（カーソル固定・攻撃用）。</summary>
         public static bool MouseClicked()
+        {
+            return MouseButtonPressed(0, "leftButton");
+        }
+
+        /// <summary>マウス右クリックがこのフレームに押されたか（ダッシュ用）。</summary>
+        public static bool MouseRightClicked()
+        {
+            return MouseButtonPressed(1, "rightButton");
+        }
+
+        private static bool MouseButtonPressed(int legacyButton, string inputSystemProperty)
         {
             EnsureInitialized();
             if (_useInputSystem)
@@ -298,10 +317,10 @@ namespace KuutabiOpenWorld.Player
                         _mouse = _mouseCurrent.GetValue(null, null);
                         if (_mouse != null)
                         {
-                            var leftButton = _mouse.GetType().GetProperty("leftButton",
+                            var button = _mouse.GetType().GetProperty(inputSystemProperty,
                                 BindingFlags.Public | BindingFlags.Instance);
-                            var control = leftButton != null
-                                ? leftButton.GetValue(_mouse, null)
+                            var control = button != null
+                                ? button.GetValue(_mouse, null)
                                 : null;
                             var wasPressed = control != null
                                 ? control.GetType().GetProperty("wasPressedThisFrame",
@@ -325,7 +344,7 @@ namespace KuutabiOpenWorld.Player
             if (_legacyBroken) return false;
             try
             {
-                return Input.GetMouseButtonDown(0);
+                return Input.GetMouseButtonDown(legacyButton);
             }
             catch (Exception)
             {

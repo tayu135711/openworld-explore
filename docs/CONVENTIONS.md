@@ -60,3 +60,10 @@ unity-openworld/
 ## リポジトリ
 - 名前は openworld-explore（kaniが2027-01-01に公開で作成済み。https://github.com/tayu135711/openworld-explore 、実在・読み取りアクセス確認済み、作成直後は空）。pushはkaniの承認前提を守り、承認前にpushしない。秘密情報（キー・トークン等）は含めない。
 - それまではローカルの ~/workspace/unity-openworld/ 配下で実装を進める。勝手にpushしない。
+
+## 敵システムと質上げの分担（2027-01-01）
+- 敵は Scripts/Enemy/（テックリード所有）。設計は ENEMY-DESIGN.md。
+- 主人公へのダメージは Scripts/Core/IDamageable.cs 経由。フロントがPlayerControllerへ実装。
+- マウス視点・左クリック攻撃と主人公アニメ質上げはフロント（Scripts/Player/）。
+- 環境の質上げはコンテンツ（Scripts/World/＋Shaders/）。
+- 軽量化は実機FPS（初回279）を基準に、質へ回しつつ重くしすぎない。密度変更は距離カリングとセット。

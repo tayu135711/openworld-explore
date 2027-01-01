@@ -50,12 +50,17 @@ Shader "Kuutabi/WindGrass"
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_TRANSFER_INSTANCE_ID(input, output);
                 float3 posWS = TransformObjectToWorld(input.positionOS.xyz);
-                // 風揺れ: UV.y（根元0→先端1）の二乗で曲げる
+                // 風揺れ: UV.y（根元0→先端1）の二乗で曲げる。
+                // 陣風の波が島を移動し、揺れの強弱が場所で変わる。
                 float bend = input.uv.y * input.uv.y;
                 float phase = posWS.x * 0.35 + posWS.z * 0.28;
-                float sway = sin(_Time.y * 1.9 + phase) + sin(_Time.y * 3.7 + phase * 1.7) * 0.35;
+                float gust = 0.55 + 0.45 * sin(_Time.y * 0.7 - posWS.x * 0.045 - posWS.z * 0.03);
+                gust *= 0.75 + 0.25 * sin(_Time.y * 0.23 + posWS.z * 0.02);
+                float sway = (sin(_Time.y * 1.9 + phase)
+                              + sin(_Time.y * 3.7 + phase * 1.7) * 0.35) * gust;
                 posWS.x += sway * _WindStrength * bend;
                 posWS.z += sway * _WindStrength * 0.6 * bend;
+                posWS.y -= abs(sway) * _WindStrength * 0.35 * bend;
                 output.positionWS = posWS;
                 output.color = input.color;
                 output.positionCS = TransformWorldToHClip(posWS);
@@ -66,7 +71,11 @@ Shader "Kuutabi/WindGrass"
             float4 Frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(input);
-                float3 albedo = _BaseColor.rgb * input.color.rgb;
+                // 場所による色むら（ワールド座標のハッシュで黄緑〜深緑に振る）
+                float hash = frac(sin(dot(floor(input.positionWS.xz * 0.5),
+                                          float2(12.9898, 78.233))) * 43758.5453);
+                float3 tint = lerp(float3(0.92, 1.0, 0.88), float3(1.10, 1.06, 0.82), hash);
+                float3 albedo = _BaseColor.rgb * input.color.rgb * tint;
                 // 上向き法線として扱い、太陽光と環境光で柔らかく照らす
                 Light mainLight = GetMainLight();
                 float ndotl = saturate(dot(float3(0.0, 1.0, 0.0), mainLight.direction));

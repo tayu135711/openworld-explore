@@ -59,9 +59,14 @@ Shader "Kuutabi/Waterfall"
                 float edge = smoothstep(0.0, 0.22, uv.x) * smoothstep(1.0, 0.78, uv.x);
                 float ends = smoothstep(0.0, 0.08, uv.y) * smoothstep(1.0, 0.9, uv.y);
 
+                // 細い筋の第二層と、下部ほど白く泡立つ感じ
+                float fine = sin(uv.x * 95.0 + sin(uv.y * 14.0 - _Time.y * _ScrollSpeed * 3.0) * 2.0);
+                fine = smoothstep(0.1, 1.0, fine);
+                float foamBottom = smoothstep(0.55, 1.0, uv.y);
                 float4 color = _BaseColor;
-                color.rgb = lerp(color.rgb, float3(1.0, 1.0, 1.0), streaks * 0.35 + pulses * 0.25);
-                color.a *= edge * ends * (0.55 + streaks * 0.45);
+                color.rgb = lerp(color.rgb, float3(1.0, 1.0, 1.0),
+                                 streaks * 0.35 + pulses * 0.25 + fine * 0.18 + foamBottom * 0.3);
+                color.a *= edge * ends * (0.5 + streaks * 0.4 + foamBottom * 0.25);
                 color.rgb = MixFog(color.rgb, input.fogFactor);
                 return color;
             }

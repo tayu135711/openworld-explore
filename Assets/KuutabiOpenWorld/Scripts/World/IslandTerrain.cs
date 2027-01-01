@@ -336,16 +336,20 @@ namespace KuutabiOpenWorld.World
             }
             data.SetHeights(0, 0, heights);
 
+            // 層: 0砂 1草 2岩 3小道 4乾いた草地 5森の地面
+            // 共通色（KuutabiConfig）を土台に、彩度を落とした世界側の色で上書きする
             data.terrainLayers = new[]
             {
-                MakeLayer(KuutabiConfig.SandColor, 20f, 0),
-                MakeLayer(KuutabiConfig.GrassColor, 16f, 1),
-                MakeLayer(KuutabiConfig.RockColor, 14f, 2),
-                MakeLayer(WorldTuning.PathColor, 10f, 3),
+                MakeLayer(new Color(0.92f, 0.83f, 0.62f), 18f, 0),
+                MakeLayer(new Color(0.42f, 0.66f, 0.33f), 13f, 1),
+                MakeLayer(new Color(0.55f, 0.54f, 0.55f), 12f, 2),
+                MakeLayer(WorldTuning.PathColor, 9f, 3),
+                MakeLayer(new Color(0.62f, 0.66f, 0.38f), 15f, 4),
+                MakeLayer(new Color(0.34f, 0.48f, 0.30f), 12f, 5),
             };
 
             int alphaRes = data.alphamapResolution;
-            var splat = new float[alphaRes, alphaRes, 4];
+            var splat = new float[alphaRes, alphaRes, 6];
             for (int iz = 0; iz < alphaRes; iz++)
             {
                 for (int ix = 0; ix < alphaRes; ix++)
@@ -362,20 +366,31 @@ namespace KuutabiOpenWorld.World
                     float slope = Mathf.Sqrt(dhx * dhx + dhz * dhz) / (2f * cell);
                     float pathD = PathDistanceAt(x, z);
 
-                    float sand = 1f - SmoothStep(1.4f, 3.0f, h);
-                    float rock = SmoothStep(0.5f, 0.9f, slope);
-                    float path = (1f - SmoothStep(1.6f, 2.8f, pathD)) * SmoothStep(0.4f, 1.2f, h);
+                    // 砂浜。波打ち際（hが0付近）は濡れた砂として岩層の暗い色を薄く混ぜる
+                    float sand = 1f - SmoothStep(1.5f, 3.2f, h);
+                    float wet = (1f - SmoothStep(0.25f, 1.1f, h)) * SmoothStep(-1.6f, -0.2f, h);
+                    float rock = SmoothStep(0.45f, 0.85f, slope);
+                    // 小道は縁を広くぼかす
+                    float path = (1f - SmoothStep(1.5f, 3.6f, pathD)) * SmoothStep(0.4f, 1.2f, h);
                     float grass = Mathf.Clamp01(1f - sand - rock - path);
-                    // 草原に乾いた色のパッチを混ぜる（砂レイヤーを薄く重ねる）
-                    float dry = Mathf.Clamp01(ValueNoise(x + 300f, z - 200f, 60f)) * 0.35f;
-                    sand += grass * dry;
-                    grass *= 1f - dry;
-                    float sum = sand + grass + rock + path;
+                    // ゾーン色: 中央・南の乾いた草地パッチ、西の森の暗い地面、北の青緑
+                    float dryPatch = Mathf.Clamp01(ValueNoise(x + 300f, z - 200f, 52f) * 0.5f + 0.5f);
+                    float dryZone = Gauss(x, z, 0f, -30f, 62f);
+                    float dry = grass * Mathf.Clamp01((dryPatch - 0.42f) * 1.6f) * (0.25f + 0.55f * dryZone);
+                    float forest = grass * Gauss(x, z, -58f, 16f, 40f) * 0.75f;
+                    float north = grass * Gauss(x, z, 0f, 72f, 42f) * 0.45f;
+                    forest = Mathf.Clamp01(forest + north);
+                    grass = Mathf.Clamp01(grass - dry - forest);
+                    rock += wet * 0.38f;
+                    sand *= 1f - wet * 0.38f;
+                    float sum = sand + grass + rock + path + dry + forest;
                     if (sum <= 0.0001f) { grass = 1f; sum = 1f; }
                     splat[iz, ix, 0] = sand / sum;
                     splat[iz, ix, 1] = grass / sum;
                     splat[iz, ix, 2] = rock / sum;
                     splat[iz, ix, 3] = path / sum;
+                    splat[iz, ix, 4] = dry / sum;
+                    splat[iz, ix, 5] = forest / sum;
                 }
             }
             data.SetAlphamaps(0, 0, splat);
@@ -387,8 +402,8 @@ namespace KuutabiOpenWorld.World
 
             var terrain = go.GetComponent<Terrain>();
             terrain.drawInstanced = true;
-            terrain.heightmapPixelError = 3f;
-            terrain.basemapDistance = 500f;
+            terrain.heightmapPixelError = 2.2f;
+            terrain.basemapDistance = 260f; // 遠方は塗り分けを簡略化して軽くする
             terrain.castShadows = true;
             var terrainShader = Shader.Find("Universal Render Pipeline/Terrain/Lit");
             if (terrainShader != null)
@@ -407,38 +422,73 @@ namespace KuutabiOpenWorld.World
             return layer;
         }
 
-        // 手続きテクスチャ（外部素材なし）。pattern: 0砂 1草 2岩 3小道
+        // 手続きテクスチャ（外部素材なし）。
+        // pattern: 0砂 1草 2岩 3小道 4乾いた草地 5森の地面
+        // 多重スケールのノイズ＋斑点＋色相の揺れで単色の平たさを消す。
         private static Texture2D MakeNoiseTexture(Color baseColor, int pattern)
         {
             const int size = 256;
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, true);
             var pixels = new Color[size * size];
+            // 色相の揺れ先（層ごとに少し違う色へ寄せる）
+            Color tint;
+            switch (pattern)
+            {
+                case 1: tint = new Color(0.55f, 0.72f, 0.30f); break;  // 草→黄緑
+                case 4: tint = new Color(0.78f, 0.72f, 0.42f); break;  // 乾いた草→麦色
+                case 5: tint = new Color(0.30f, 0.44f, 0.26f); break;  // 森→深い緑
+                case 2: tint = new Color(0.62f, 0.58f, 0.52f); break;  // 岩→温かい灰
+                case 3: tint = new Color(0.88f, 0.76f, 0.55f); break;  // 小道→明るい土
+                default: tint = new Color(0.97f, 0.90f, 0.72f); break; // 砂→白寄り
+            }
             for (int y = 0; y < size; y++)
             {
                 for (int x = 0; x < size; x++)
                 {
-                    float n = ValueNoise(x * 0.9f, y * 0.9f, 26f) * 0.5f + 0.5f;
+                    float large = ValueNoise(x * 0.55f + pattern * 131f, y * 0.55f, 34f) * 0.5f + 0.5f;
+                    float mid = ValueNoise(x * 1.7f, y * 1.7f + pattern * 57f, 13f) * 0.5f + 0.5f;
                     float fine = Hash2(x + pattern * 977, y - pattern * 613);
                     float shade;
+                    float tintMix;
                     switch (pattern)
                     {
-                        case 1: // 草: 細かい斑点
-                            shade = 0.82f + n * 0.28f + (fine > 0.86f ? 0.16f : 0f);
+                        case 1: // 草: 葉の斑点と土の露出
+                            shade = 0.76f + large * 0.30f + mid * 0.16f
+                                    + (fine > 0.88f ? 0.18f : fine < 0.06f ? -0.16f : 0f);
+                            tintMix = large * 0.55f;
                             break;
-                        case 2: // 岩: 横の層
-                            shade = 0.80f + n * 0.22f + Mathf.Sin(y * 0.55f + n * 4f) * 0.07f;
+                        case 4: // 乾いた草地: 麦色のパッチ
+                            shade = 0.80f + large * 0.26f + mid * 0.14f
+                                    + (fine > 0.90f ? 0.14f : 0f);
+                            tintMix = 0.25f + large * 0.55f;
                             break;
-                        case 3: // 小道: 小石
-                            shade = 0.86f + n * 0.18f + (fine > 0.92f ? 0.20f : fine < 0.08f ? -0.14f : 0f);
+                        case 5: // 森の地面: 落ち葉の斑点
+                            shade = 0.72f + large * 0.28f + mid * 0.16f
+                                    + (fine > 0.93f ? 0.22f : fine < 0.08f ? -0.14f : 0f);
+                            tintMix = mid * 0.5f;
                             break;
-                        default: // 砂: 滑らか
-                            shade = 0.93f + n * 0.12f;
+                        case 2: // 岩: 横の層と亀裂
+                            shade = 0.74f + large * 0.24f + mid * 0.14f
+                                    + Mathf.Sin(y * 0.42f + large * 5f) * 0.09f
+                                    + (fine < 0.05f ? -0.20f : 0f);
+                            tintMix = large * 0.45f;
+                            break;
+                        case 3: // 小道: 小石と踏み跡
+                            shade = 0.82f + large * 0.20f + mid * 0.14f
+                                    + (fine > 0.90f ? 0.24f : fine < 0.07f ? -0.18f : 0f);
+                            tintMix = mid * 0.4f;
+                            break;
+                        default: // 砂: 風紋
+                            shade = 0.90f + large * 0.14f
+                                    + Mathf.Sin(x * 0.30f + y * 0.12f + large * 3f) * 0.035f;
+                            tintMix = large * 0.35f;
                             break;
                     }
+                    var col = Color.Lerp(baseColor, tint, Mathf.Clamp01(tintMix));
                     pixels[y * size + x] = new Color(
-                        Mathf.Clamp01(baseColor.r * shade),
-                        Mathf.Clamp01(baseColor.g * shade),
-                        Mathf.Clamp01(baseColor.b * shade),
+                        Mathf.Clamp01(col.r * shade),
+                        Mathf.Clamp01(col.g * shade),
+                        Mathf.Clamp01(col.b * shade),
                         1f);
                 }
             }
@@ -446,6 +496,7 @@ namespace KuutabiOpenWorld.World
             tex.Apply();
             tex.wrapMode = TextureWrapMode.Repeat;
             tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
             return tex;
         }
     }

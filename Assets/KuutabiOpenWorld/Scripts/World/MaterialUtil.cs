@@ -18,6 +18,26 @@ namespace KuutabiOpenWorld.World
             return mat;
         }
 
+        /// <summary>手続きテクスチャ付きLit（幹の縦縞など）。色はテクスチャへ乗る。</summary>
+        public static Material TexturedLit(Color color, Texture2D texture, Vector2 tiling)
+        {
+            var mat = Lit(color);
+            if (texture != null)
+            {
+                if (mat.HasProperty("_BaseMap"))
+                {
+                    mat.SetTexture("_BaseMap", texture);
+                    mat.SetTextureScale("_BaseMap", tiling);
+                }
+                if (mat.HasProperty("_MainTex"))
+                {
+                    mat.SetTexture("_MainTex", texture);
+                    mat.SetTextureScale("_MainTex", tiling);
+                }
+            }
+            return mat;
+        }
+
         /// <summary>発光マテリアル（結晶・キノコの傘用）。</summary>
         public static Material Emissive(Color color, float intensity)
         {

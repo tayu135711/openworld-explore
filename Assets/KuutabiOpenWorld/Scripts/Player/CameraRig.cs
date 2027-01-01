@@ -38,7 +38,7 @@ namespace KuutabiOpenWorld.Player
             _camera = go.AddComponent<Camera>();
             _camera.fieldOfView = 55f;
             _camera.nearClipPlane = 0.15f;
-            _camera.farClipPlane = 900f;
+            _camera.farClipPlane = KuutabiConfig.CameraFarClip;
             _camera.clearFlags = CameraClearFlags.Skybox;
             go.AddComponent<AudioListener>();
             SnapToTarget();

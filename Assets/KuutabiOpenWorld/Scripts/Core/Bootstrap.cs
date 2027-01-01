@@ -1,4 +1,5 @@
 using UnityEngine;
+using KuutabiOpenWorld.Enemy;
 using KuutabiOpenWorld.Player;
 using KuutabiOpenWorld.World;
 
@@ -39,6 +40,12 @@ namespace KuutabiOpenWorld
             var player = playerGo.AddComponent<PlayerController>();
             player.Init(cameraRig);
             cameraRig.Init(playerGo.transform, player.Form);
+
+            var enemyRoot = new GameObject("[Kuutabi] Enemies");
+            enemyRoot.transform.SetParent(transform, false);
+            EnemySpawner.SpawnAll(enemyRoot.transform, playerGo.transform);
+
+            gameObject.AddComponent<FullscreenToggle>();
 
             var hud = gameObject.AddComponent<Hud>();
             hud.Init(player);
