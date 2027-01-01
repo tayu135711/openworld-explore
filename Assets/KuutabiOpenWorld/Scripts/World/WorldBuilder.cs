@@ -858,7 +858,7 @@ namespace KuutabiOpenWorld.World
                 var renderer = cloud.AddComponent<MeshRenderer>();
                 renderer.sharedMaterial = cloudMat;
                 renderer.shadowCastingMode = ShadowCastingMode.Off;
-                renderer.receiveShadow = false;
+                renderer.receiveShadows = false;
                 cloud.AddComponent<CloudDrifter>().Init(0.7f + (float)rng.NextDouble() * 0.8f);
             }
         }
@@ -936,7 +936,7 @@ namespace KuutabiOpenWorld.World
 
             var renderer = particles.GetComponent<ParticleSystemRenderer>();
             renderer.shadowCastingMode = ShadowCastingMode.Off;
-            renderer.receiveShadow = false;
+            renderer.receiveShadows = false;
             var mat = MaterialUtil.Unlit(Color.white, transparent: true);
             if (_particleTexture == null) _particleTexture = MakeRadialTexture();
             if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", _particleTexture);
@@ -980,7 +980,7 @@ namespace KuutabiOpenWorld.World
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = castShadow ? ShadowCastingMode.On : ShadowCastingMode.Off;
-            renderer.receiveShadow = true;
+            renderer.receiveShadows = true;
             return go;
         }
 
