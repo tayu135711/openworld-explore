@@ -352,11 +352,13 @@ namespace KuutabiOpenWorld.Enemy
             {
                 try
                 {
-                    if (_hasOneShot && _oneShot.IsValid())
-                    {
+                    // 接続状態の正はミキサー側で確認する。_hasOneShotは
+                    // 再生終了でfalseになるが入力3の接続は残るため、
+                    // フラグだけで判定すると次回Connectで
+                    // "Cannot connect input 3, it is already connected" になる。
+                    if (_mixer.GetInput(3).IsValid())
                         _graph.Disconnect(_mixer, 3);
-                        _oneShot.Destroy();
-                    }
+                    if (_oneShot.IsValid()) _oneShot.Destroy();
                     _oneShot = AnimationClipPlayable.Create(_graph, clip);
                     _oneShot.SetApplyFootIK(false);
                     _graph.Connect(_oneShot, 0, _mixer, 3);
@@ -394,6 +396,10 @@ namespace KuutabiOpenWorld.Enemy
         public void ResetPose()
         {
             _hasOneShot = false;
+            // 入力3の接続も残さない(次回PlayOneShotのConnect競合防止)
+            if (_graph.IsValid() && _mixer.IsValid() && _mixer.GetInput(3).IsValid())
+                _graph.Disconnect(_mixer, 3);
+            if (_oneShot.IsValid()) _oneShot.Destroy();
             _fallbackAction = 0f;
             if (_visualRoot != null)
             {

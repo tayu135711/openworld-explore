@@ -86,6 +86,8 @@ namespace KuutabiOpenWorld.Player
         private float _recoilTimer;
         private float _recoilStrength;
         private float _walkPhase;
+        private float _gaitPhase;      // 歩行周期の位相(0〜1)。walk/run共通で位相をそろえる
+        private float _gaitWeight;     // 歩行補助(脚・腕振り)の効き(0〜1)
         // 二次動作のばね状態（x=前後, y=捻り、度）
         private Vector2 _headSpring;
         private Vector2 _headSpringVelocity;
@@ -504,7 +506,7 @@ namespace KuutabiOpenWorld.Player
         }
 
         /// <summary>移動速度に応じた idle/walk/run ブレンド。speedRatio: 0=停止, 0.5=歩行, 1=走行の目安。</summary>
-        public void SetLocomotion(float speedRatio, float deltaTime)
+        public void SetLocomotion(float speedRatio, float deltaTime, float actualSpeed = -1f)
         {
             // 一回再生の速度: コンボは緩急（溜め遅く・振り下ろし速く・間・戻り）、
             // ヒットストップ中は当たったときだけさらに遅らせる。
@@ -532,13 +534,23 @@ namespace KuutabiOpenWorld.Player
                 _smoothedSpeedRatio, speedRatio,
                 1f - Mathf.Exp(-smoothRate * deltaTime));
             speedRatio = _smoothedSpeedRatio;
-            // 歩行周期（左右の重心移動の同期用）。walk1.2秒・run0.7秒のクリップ周期に合わせる。
+            // 歩行同期(足滑り解消): 実移動速度と歩幅から歩行周期の進みを決める。
+            // 歩幅は補助の脚振り拡大込み。再生速度の上限(1.6倍)を超える分は
+            // 第一形態で残るずれとして残す(移動速度は中間案3.0/6.0へ引き下げ済み、残るずれ約1.16倍)。
+            if (actualSpeed < 0f)
             {
-                float cycle = Mathf.Lerp(1.2f, 0.7f,
-                    Mathf.Clamp01((speedRatio - 0.5f) * 2f));
-                float moveFactor = Mathf.Clamp01(speedRatio * 2f);
-                _walkPhase += deltaTime * (Mathf.PI * 2f / cycle) * moveFactor;
+                actualSpeed = speedRatio <= 0.5f
+                    ? KuutabiConfig.WalkSpeed[_currentForm] * (speedRatio / 0.5f)
+                    : Mathf.Lerp(KuutabiConfig.WalkSpeed[_currentForm],
+                        KuutabiConfig.RunSpeed[_currentForm], (speedRatio - 0.5f) * 2f);
             }
+            float runBlend = Mathf.Clamp01((speedRatio - 0.5f) * 2f);
+            float gaitFrequency = GaitFrequency(actualSpeed, runBlend);
+            if (actualSpeed > 0.05f)
+                _gaitPhase = Mathf.Repeat(_gaitPhase + gaitFrequency * deltaTime, 1f);
+            _walkPhase = _gaitPhase * Mathf.PI * 2f;
+            _gaitWeight = Mathf.Clamp01(actualSpeed
+                / Mathf.Max(0.1f, KuutabiConfig.WalkSpeed[_currentForm]));
 
             var rig = _forms[_currentForm];
             bool hasWalk = rig.Locomotion.ContainsKey(HeroState.Walk);
@@ -607,26 +619,26 @@ namespace KuutabiOpenWorld.Player
                     rig.HasPreviousOneShot = false;
                 }
 
-                // 歩幅に合わせた再生速度（足滑り対策）。
-                // speedRatio 0.5=歩行速度、1=走行速度の目安に合わせる。
+                // walk/runは共通の歩行位相へ固定する。別々に再生すると
+                // ブレンド時に脚の位相がずれて姿勢がにじむため、速度は0にして
+                // 位相から再生位置を直接決める(進みはGaitFrequencyが担う)。
                 AnimationClipPlayable walkPlayable;
                 if (rig.Locomotion.TryGetValue(HeroState.Walk, out walkPlayable))
                 {
-                    walkPlayable.SetSpeed(speedRatio > 0.03f
-                        ? Mathf.Clamp(speedRatio / 0.5f, 0.6f, 1.6f)
-                        : 1f);
+                    walkPlayable.SetSpeed(0f);
+                    walkPlayable.SetTime(_gaitPhase * KuutabiConfig.GaitWalkClipSeconds);
                 }
                 AnimationClipPlayable runPlayable;
                 if (rig.Locomotion.TryGetValue(HeroState.Run, out runPlayable))
                 {
-                    runPlayable.SetSpeed(speedRatio > 0.03f
-                        ? Mathf.Clamp(speedRatio, 0.6f, 1.6f)
-                        : 1f);
+                    runPlayable.SetSpeed(0f);
+                    runPlayable.SetTime(_gaitPhase * KuutabiConfig.GaitRunClipSeconds);
                 }
 
-                // ループの継ぎ目対策として、長さを超えたら巻き戻す
+                // idle等のループ継ぎ目対策として、長さを超えたら巻き戻す
                 foreach (var pair in rig.Locomotion)
                 {
+                    if (pair.Key == HeroState.Walk || pair.Key == HeroState.Run) continue;
                     var info = ClipMap.Info(pair.Key);
                     if (info.Loop && info.DurationSeconds > 0f &&
                         pair.Value.GetTime() > info.DurationSeconds)
@@ -657,6 +669,65 @@ namespace KuutabiOpenWorld.Player
         }
 
         /// <summary>
+        /// 実移動速度に合う歩行周期の周波数(Hz)。歩幅は補助の脚振り拡大込みで、
+        /// クリップ本来の周波数のGaitMaxPlaybackScale倍を上限とする。
+        /// </summary>
+        private float GaitFrequency(float actualSpeed, float runBlend)
+        {
+            float legLength = KuutabiConfig.GaitLegLength[_currentForm];
+            float walkStride = 4f * legLength * Mathf.Sin(
+                (KuutabiConfig.GaitWalkClipSwingDegrees
+                    + KuutabiConfig.GaitWalkExtraSwingDegrees) * Mathf.Deg2Rad);
+            float runStride = 4f * legLength * Mathf.Sin(
+                (KuutabiConfig.GaitRunClipSwingDegrees
+                    + KuutabiConfig.GaitRunExtraSwingDegrees) * Mathf.Deg2Rad);
+            float stride = Mathf.Lerp(walkStride, runStride, runBlend);
+            float naturalFrequency = Mathf.Lerp(
+                1f / KuutabiConfig.GaitWalkClipSeconds,
+                1f / KuutabiConfig.GaitRunClipSeconds, runBlend);
+            float desired = actualSpeed / Mathf.Max(0.1f, stride);
+            return Mathf.Min(desired,
+                naturalFrequency * KuutabiConfig.GaitMaxPlaybackScale);
+        }
+
+        /// <summary>
+        /// 歩行補助の回転(度)。脚振りの拡大と腕の自然な振り。
+        /// 脚はクリップ本来の振りと同方向に足すため右=+sin・左=-sin。
+        /// 腕は反対側の脚と同方向に振るため右=-sin・左=+sin(QA確認済み。
+        /// 脚だけ符号を直し、全体反転はしない)。
+        /// </summary>
+        private Vector3 GaitEuler(string name)
+        {
+            float weight = _gaitWeight * (1f - _forms[_currentForm].OneShotWeight);
+            if (weight <= 0.001f) return Vector3.zero;
+            float runBlend = Mathf.Clamp01((_smoothedSpeedRatio - 0.5f) * 2f);
+            float sin = Mathf.Sin(_walkPhase);
+            bool isRight = name.EndsWith("R");
+            float side = isRight ? -1f : 1f;
+            if (name == "legR" || name == "legL")
+            {
+                float legSide = isRight ? 1f : -1f;
+                float extra = Mathf.Lerp(KuutabiConfig.GaitWalkExtraSwingDegrees,
+                    KuutabiConfig.GaitRunExtraSwingDegrees, runBlend);
+                return new Vector3(legSide * sin * extra * weight, 0f, 0f);
+            }
+            if (name.StartsWith("upperArm"))
+            {
+                float extra = Mathf.Lerp(KuutabiConfig.GaitWalkArmExtraDegrees,
+                    KuutabiConfig.GaitRunArmExtraDegrees, runBlend);
+                return new Vector3(side * sin * extra * weight, 0f, 0f);
+            }
+            if (name.StartsWith("forearm"))
+            {
+                // 前腕は少し遅れて追いつく
+                float delayed = Mathf.Sin(_walkPhase - 0.25f);
+                return new Vector3(side * delayed
+                    * KuutabiConfig.GaitForearmExtraDegrees * weight, 0f, 0f);
+            }
+            return Vector3.zero;
+        }
+
+        /// <summary>
         /// attack / skill / jump / roar / エモート等を一回再生する。クリップが無ければ何もしない。
         /// 入り・戻りは SetLocomotion 側でフェードする。playbackSpeed で再生速度を調整できる。
         /// </summary>
@@ -668,19 +739,30 @@ namespace KuutabiOpenWorld.Player
                 return false;
             try
             {
-                // 前の一回再生は消さずに短く重ね、姿勢の連続性を保つ
+                // 前の一回再生は消さずに短く重ね、姿勢の連続性を保つ。
+                // 接続状態の正はミキサー側(GetInput)で確認する。フラグと
+                // 実接続がずれた状態でConnectすると
+                // "Cannot connect input 3, it is already connected" になるため、
+                // 接続先スロットは必ず空けてから使う。
+                int previousSlot = rig.OneShotSlot == 3 ? 4 : 3;
+                if (rig.Mixer.GetInput(previousSlot).IsValid())
+                    rig.Graph.Disconnect(rig.Mixer, previousSlot);
                 if (rig.HasPreviousOneShot && rig.PreviousOneShot.IsValid())
-                {
-                    rig.Graph.Disconnect(rig.Mixer, rig.OneShotSlot == 3 ? 4 : 3);
                     rig.PreviousOneShot.Destroy();
-                    rig.HasPreviousOneShot = false;
-                }
-                if (rig.HasOneShot && rig.OneShot.IsValid())
+                rig.HasPreviousOneShot = false;
+                if (rig.HasOneShot && rig.OneShot.IsValid()
+                    && rig.Mixer.GetInput(rig.OneShotSlot).IsValid())
                 {
                     rig.PreviousOneShot = rig.OneShot;
                     rig.HasPreviousOneShot = true;
-                    rig.OneShotSlot = rig.OneShotSlot == 3 ? 4 : 3;
+                    rig.OneShotSlot = previousSlot;
                     rig.CrossFadeTimer = KuutabiConfig.OneShotCrossFadeSeconds;
+                }
+                else if (rig.Mixer.GetInput(rig.OneShotSlot).IsValid())
+                {
+                    // フラグ上は無いのに接続が残っている場合も空ける
+                    rig.Graph.Disconnect(rig.Mixer, rig.OneShotSlot);
+                    if (rig.OneShot.IsValid()) rig.OneShot.Destroy();
                 }
                 rig.OneShot = AnimationClipPlayable.Create(rig.Graph, clip);
                 rig.OneShot.SetApplyFootIK(false);
@@ -767,7 +849,7 @@ namespace KuutabiOpenWorld.Player
             if (_auxWeight <= 0.001f && !auxActive)
             {
                 _lastComboStep = -1;
-                _lastChargeAmount = 0f;
+                    _lastChargeAmount = 0f;
             }
             int poseStep = comboStep >= 0 ? comboStep : _lastComboStep;
             float poseProgress = comboStep >= 0 ? comboProgress : _lastComboProgress;
@@ -841,6 +923,8 @@ namespace KuutabiOpenWorld.Player
                     poseCharge, recoilAmount, torsoYaw, torsoPitch, breathing,
                     moveFactor, formScale);
                 auxEuler *= _auxWeight;
+                // 歩行補助(脚振り拡大・腕振り)はコンボ補助の重みと独立に常時効かせる
+                auxEuler += GaitEuler(name);
                 // 呼吸と歩行の揺れは補助姿勢の重みに関係なく常時効かせる
                 if (name == "torso") auxEuler.x += breathing;
                 if (name == "head")
@@ -858,10 +942,11 @@ namespace KuutabiOpenWorld.Player
                     auxEuler.x += _coreSpring.x;
                     auxEuler.y += _coreSpring.y;
                 }
+                // 位相0.25で右脚が前・接地側になるため、重心は右(-x)側へ寄せる
                 if (name == "hips")
-                    auxEuler.z += Mathf.Sin(_walkPhase) * 3f * moveFactor;
+                    auxEuler.z -= Mathf.Sin(_walkPhase) * 3f * moveFactor;
                 if (name == "torso")
-                    auxEuler.z -= Mathf.Sin(_walkPhase) * 2f * moveFactor;
+                    auxEuler.z += Mathf.Sin(_walkPhase) * 2f * moveFactor;
 
                 // 素の姿勢の見分け: 前回適用した回転のままなら、
                 // クリップで動いていないノードなので前回の素の姿勢を使う。
@@ -949,7 +1034,7 @@ namespace KuutabiOpenWorld.Player
             }
             // 上下動はクリップ側に既にある（walk約0.04m/run約0.09m）ため追加分は控えめ。
             // 左右の重心移動はクリップに無いため、こちらが硬さ対策の主役。
-            float sway = Mathf.Sin(_walkPhase)
+            float sway = -Mathf.Sin(_walkPhase)
                 * KuutabiConfig.WalkSwayAmplitude[_currentForm] * moveFactor;
             float bob = Mathf.Abs(Mathf.Sin(_walkPhase))
                 * KuutabiConfig.WalkBobExtraAmplitude[_currentForm] * moveFactor;
@@ -1030,7 +1115,7 @@ namespace KuutabiOpenWorld.Player
             }
             else
             {
-                return euler; // 脚はクリップと平滑化に任せる
+                return euler; // 脚の歩行補助はGaitEuler側で足す
             }
 
             if (step >= 0)

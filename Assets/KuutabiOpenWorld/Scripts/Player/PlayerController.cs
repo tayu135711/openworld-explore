@@ -43,6 +43,7 @@ namespace KuutabiOpenWorld.Player
         private Vector3 _horizontalVelocity;
         private float _coyoteTimer;
         private float _jumpBufferTimer;
+        private bool _jumping; // ジャンプで跳んでいる間だけ緩急の重力調整を効かせる
         private bool _wasGrounded = true;
         private float _fallSpeed;
         private bool _queuedTransform;
@@ -393,18 +394,32 @@ namespace KuutabiOpenWorld.Player
                 _jumpBufferTimer -= dt;
 
             if (grounded && _verticalVelocity < 0f) _verticalVelocity = -2f;
+            if (grounded) _jumping = false;
             if (_coyoteTimer > 0f && _jumpBufferTimer > 0f)
             {
                 _verticalVelocity = KuutabiConfig.JumpVelocity[_form];
+                _jumping = true;
                 _squash = KuutabiConfig.JumpStretchScale; // 踏み切りの伸び
                 _squashVelocity = 0f;
                 _jumpBufferTimer = 0f;
                 _coyoteTimer = 0f;
                 IsGrounded = false;
                 if (!IsActionPlaying)
-                    _hero.PlayOneShot(HeroState.Jump, KuutabiConfig.JumpPlaybackSpeed);
+                    _hero.PlayOneShot(HeroState.Jump,
+                        KuutabiConfig.JumpPlaybackSpeed[_form]);
             }
-            _verticalVelocity += KuutabiConfig.Gravity * dt;
+            // ジャンプの緩急: 頂点付近は重力を弱めて短い間、落下は強めて速く。
+            // 崖からの落下（_jumpingでない）には効かせない。
+            float gravityScale = 1f;
+            if (_jumping && !grounded)
+            {
+                if (Mathf.Abs(_verticalVelocity)
+                    < KuutabiConfig.JumpApexSpeedThreshold)
+                    gravityScale = KuutabiConfig.JumpApexGravityScale;
+                else if (_verticalVelocity < 0f)
+                    gravityScale = KuutabiConfig.JumpFallGravityScale;
+            }
+            _verticalVelocity += KuutabiConfig.Gravity * gravityScale * dt;
             _fallSpeed = _verticalVelocity;
 
             var velocity = horizontal + Vector3.up * _verticalVelocity;
@@ -453,7 +468,7 @@ namespace KuutabiOpenWorld.Player
                 : 0.5f + 0.5f * Mathf.Clamp01(
                     (actualSpeed - KuutabiConfig.WalkSpeed[_form])
                     / Mathf.Max(0.1f, KuutabiConfig.RunSpeed[_form] - KuutabiConfig.WalkSpeed[_form]));
-            _hero.SetLocomotion(speedRatio, dt);
+            _hero.SetLocomotion(speedRatio, dt, actualSpeed);
             UpdateAuxiliaryMotion(dt);
         }
 
@@ -660,6 +675,7 @@ namespace KuutabiOpenWorld.Player
             {
                 _distanceSinceFootstep = 0f;
             }
+
         }
 
         /// <summary>攻撃・技の最中か（移動の重み付け・ジャンプ再生の判定用）。</summary>

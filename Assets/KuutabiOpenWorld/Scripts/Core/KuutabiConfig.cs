@@ -27,8 +27,10 @@ namespace KuutabiOpenWorld
         // 第一形態: 全高約1.74m / 第二形態: 全高約4.13m（素材実測）
         public static readonly float[] FormHeight = { 1.74f, 4.13f };
         public static readonly float[] FormRadius = { 0.42f, 1.05f };
-        public static readonly float[] WalkSpeed = { 3.4f, 4.6f };
-        public static readonly float[] RunSpeed = { 6.8f, 9.0f };
+        // 第一形態は足滑り対策の中間案(kani承認、2027-01-01)で3.4/6.8から引き下げ。
+        // 第二形態は歩行同期が完全一致するため現行速度のまま。
+        public static readonly float[] WalkSpeed = { 3.0f, 4.6f };
+        public static readonly float[] RunSpeed = { 6.0f, 9.0f };
         public static readonly float[] CameraDistance = { 6.5f, 13f };
         public static readonly float[] CameraTargetHeight = { 1.25f, 3.0f };
         public const float TurnSpeed = 10f;           // 向きの追従の速さ
@@ -43,10 +45,19 @@ namespace KuutabiOpenWorld
 
 
         // ---- 移動の細部（フロント担当から移行、2027-01-01） ----
-        // 形態別ジャンプ初速(m/s)。jumpクリップ自体にhips上昇0.70mがあるため、
-        // 物理側はその分を差し引いて低めに設定している（上下二重の防止、QA指摘）。
-        // 見た目の跳躍高さの目安: 第一形態 約1.18m / 第二形態 約1.69m。
-        public static readonly float[] JumpVelocity = { 4.6f, 6.6f };
+        // 形態別ジャンプ初速(m/s)。kani「ジャンプも低いな」で引き上げ（2027-01-01）。
+        // jumpクリップのhipsは基準から最大+0.55m上がる（沈み込み-0.15mからの上昇幅は
+        // 0.70m。両形態共通の絶対値、実測）。物理到達高度にこの分が上乗せされるため、
+        // 見た目の跳躍高さの目安は物理分+0.55m:
+        //   第一形態 物理約0.82m+0.55=約1.38m（全高1.74mの約0.79倍、滞空約0.61秒）
+        //   第二形態 物理約2.05m+0.55=約2.61m（全高4.13mの約0.63倍、滞空約0.90秒）
+        public static readonly float[] JumpVelocity = { 6.0f, 9.5f };
+        // ジャンプの緩急: 頂点付近（上下速度がこの値未満）は重力を弱めて短い間を作り、
+        // 落下は重力を強めて速く落とす。滞空が長くて鈍く感じないための調整で、
+        // ジャンプで跳んだときだけ効く（崖からの落下は従来の重力のまま）。
+        public const float JumpApexSpeedThreshold = 1.2f;   // 頂点の間に入る上下速度(m/s)
+        public const float JumpApexGravityScale = 0.55f;    // 頂点付近の重力倍率
+        public const float JumpFallGravityScale = 1.35f;    // 落下時の重力倍率
         public static readonly float[] StepOffset = { 0.35f, 0.80f };   // 形態別段差許容(m)
         public const float Acceleration = 20f;                          // 加速(m/s^2)
         public const float Deceleration = 26f;                          // 減速(m/s^2)
@@ -247,6 +258,21 @@ namespace KuutabiOpenWorld
         public const float BreathingRate = 1.35f;           // 呼吸の速さ(rad/秒)
         public static readonly float[] WalkSwayAmplitude = { 0.016f, 0.036f }; // 歩行の左右重心移動(m、形態別)
         public static readonly float[] WalkBobExtraAmplitude = { 0.010f, 0.018f }; // 上下動の追加分(m。クリップ分と二重にしない控えめ値)
+        // 歩行同期(足滑り解消、案A第1段階)。素材実測: 脚長は股関節から足裏まで、
+        // walk/runの脚振りは両形態とも同じ角度・同じ周期。歩幅=4*脚長*sin(振り角)。
+        // 第一形態の自然速度はwalk約1.15m/s・run約2.83m/sで移動速度(3.0/6.0、中間案)の約0.4倍、
+        // 第二形態はwalk約2.72m/s・run約6.70m/sで移動速度(4.6/9.0)の約0.6〜0.74倍。
+        public static readonly float[] GaitLegLength = { 0.66f, 1.56f }; // 脚長(m、形態別・実測)
+        public const float GaitWalkClipSeconds = 1.20f;      // walkクリップ1周期(秒)
+        public const float GaitRunClipSeconds = 0.70f;       // runクリップ1周期(秒)
+        public const float GaitWalkClipSwingDegrees = 31.51f; // walkの脚振り(±度、実測)
+        public const float GaitRunClipSwingDegrees = 48.70f;  // runの脚振り(±度、実測)
+        public const float GaitWalkExtraSwingDegrees = 16f;   // 補助で足す脚振り(walk、合計約47.5度)
+        public const float GaitRunExtraSwingDegrees = 10f;    // 補助で足す脚振り(run、合計約58.7度)
+        public const float GaitMaxPlaybackScale = 1.60f;      // 歩行再生速度の上限倍率(脚が回転して見えない範囲)
+        public const float GaitWalkArmExtraDegrees = 6f;      // 歩行時の腕振り補助(walk、上腕)
+        public const float GaitRunArmExtraDegrees = 5f;       // 歩行時の腕振り補助(run、上腕)
+        public const float GaitForearmExtraDegrees = 4f;      // 前腕の遅れ振り補助(度)
         public const float LandingSquashMin = 0.78f;        // 着地潰れの下限(落下速度で決まる)
         public const float LandingSquashPerSpeed = 0.016f;  // 落下速度1m/sあたりの潰れ量
         public const float SquashSpringStiffness = 120f;    // 潰れ・伸びの跳ね返りばね
@@ -316,7 +342,9 @@ namespace KuutabiOpenWorld
         public const float AttackMoveScale = 0.45f;         // 攻撃・技中の移動速度倍率
         public const float AttackPlaybackSpeed = 1.30f;     // コンボクリップの再生速度
         public const float SkillPlaybackSpeed = 1.15f;      // 技クリップの再生速度
-        public const float JumpPlaybackSpeed = 1.55f;       // jumpクリップの再生速度（滞空時間に合わせる）
+        // jumpクリップ(0.90秒)の再生速度。滞空時間（第一形態約0.61秒/第二形態約0.90秒）と
+        // hips頂点（クリップ0.5秒地点）が物理の頂点に重なるよう形態別に合わせる。
+        public static readonly float[] JumpPlaybackSpeed = { 1.55f, 1.05f };
         public const float RoarPlaybackSpeed = 1.35f;       // 変身roarの再生速度（演出0.9秒に寄せる）
 
         // ---- 主人公マテリアルの濃さ（色が薄く見える対策） ----
