@@ -345,7 +345,8 @@ namespace KuutabiOpenWorld.World
                 MakeLayer(new Color(0.55f, 0.54f, 0.55f), 12f, 2),
                 MakeLayer(WorldTuning.PathColor, 9f, 3),
                 MakeLayer(new Color(0.62f, 0.66f, 0.38f), 15f, 4),
-                MakeLayer(new Color(0.34f, 0.48f, 0.30f), 12f, 5),
+                // 開放化: 森を薄くした分、森の地面が広く見えるため明るくする
+                MakeLayer(new Color(0.41f, 0.56f, 0.34f), 12f, 5),
             };
 
             int alphaRes = data.alphamapResolution;
@@ -377,8 +378,9 @@ namespace KuutabiOpenWorld.World
                     float dryPatch = Mathf.Clamp01(ValueNoise(x + 300f, z - 200f, 52f) * 0.5f + 0.5f);
                     float dryZone = Gauss(x, z, 0f, -30f, 62f);
                     float dry = grass * Mathf.Clamp01((dryPatch - 0.42f) * 1.6f) * (0.25f + 0.55f * dryZone);
-                    float forest = grass * Gauss(x, z, -58f, 16f, 40f) * 0.75f;
-                    float north = grass * Gauss(x, z, 0f, 72f, 42f) * 0.45f;
+                    // 開放化: 森の地面の塗り分けを狭く薄くし、草原の色へ寄せる
+                    float forest = grass * Gauss(x, z, -58f, 16f, 34f) * 0.48f;
+                    float north = grass * Gauss(x, z, 0f, 72f, 42f) * 0.35f;
                     forest = Mathf.Clamp01(forest + north);
                     grass = Mathf.Clamp01(grass - dry - forest);
                     rock += wet * 0.38f;
@@ -402,9 +404,11 @@ namespace KuutabiOpenWorld.World
 
             var terrain = go.GetComponent<Terrain>();
             terrain.drawInstanced = true;
-            terrain.heightmapPixelError = 2.2f;
-            terrain.basemapDistance = 260f; // 遠方は塗り分けを簡略化して軽くする
-            terrain.castShadows = true;
+            terrain.drawTreesAndFoliage = false; // 植生はInstancedScatter側で描く
+            // 軽量化第二弾: 近景の形は保ちつつ遠方の分割と塗り分けを粗くする
+            terrain.heightmapPixelError = WorldTuning.TerrainPixelError;
+            terrain.basemapDistance = WorldTuning.TerrainBasemapDistance;
+            terrain.castShadows = false; // 地形自体の影描画を止める（崖の自己影は落ち影等で補う）
             var terrainShader = Shader.Find("Universal Render Pipeline/Terrain/Lit");
             if (terrainShader != null)
             {
@@ -436,7 +440,7 @@ namespace KuutabiOpenWorld.World
             {
                 case 1: tint = new Color(0.55f, 0.72f, 0.30f); break;  // 草→黄緑
                 case 4: tint = new Color(0.78f, 0.72f, 0.42f); break;  // 乾いた草→麦色
-                case 5: tint = new Color(0.30f, 0.44f, 0.26f); break;  // 森→深い緑
+                case 5: tint = new Color(0.36f, 0.50f, 0.30f); break;  // 森→明るい緑（開放化）
                 case 2: tint = new Color(0.62f, 0.58f, 0.52f); break;  // 岩→温かい灰
                 case 3: tint = new Color(0.88f, 0.76f, 0.55f); break;  // 小道→明るい土
                 default: tint = new Color(0.97f, 0.90f, 0.72f); break; // 砂→白寄り

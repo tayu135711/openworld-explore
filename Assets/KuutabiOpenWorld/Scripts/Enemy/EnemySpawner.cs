@@ -5,20 +5,20 @@ using KuutabiOpenWorld.World;
 namespace KuutabiOpenWorld.Enemy
 {
     /// <summary>
-    /// 敵の配置と、地形制約の判定（ENEMY-DESIGN.md 第一弾）。
+    /// 敵の配置と、地形制約の判定（ENEMY-DESIGN.md。12体・5種類）。
     /// 配置は手置き座標リストを正とし、実行時にも条件を検証する。
     /// 地形が変わって条件を満たさなくなった場合は、近傍で条件を満たす場所を探す。
     /// </summary>
     public static class EnemySpawner
     {
-        // 配置地点（x,z）。コンテンツ担当の地形制約を満たすことを
-        // tools/world_preview.py の地形計算で静的に確認済み:
-        //   (-30,-40) 高さ8.43 傾斜5.9度 小道距離17.9
-        //   ( 30,-46) 高さ6.83 傾斜5.1度 小道距離13.8
-        //   (-56,  4) 高さ8.65 傾斜1.3度 小道距離14.2
-        //   ( 20, 14) 高さ8.72 傾斜7.2度 小道距離28.2
-        //   (-26, 44) 高さ12.38 傾斜3.7度 小道距離16.7
-        //   ( 34, 54) 高さ9.97 傾斜1.2度 小道距離4.2
+        // 配置地点（x,z）と種類。コンテンツ担当の地形制約を満たすことを
+        // tools/world_preview.py の地形計算で静的に確認済み（高さ/傾斜/小道距離）:
+        //   近接 (-30,-40) 8.43/5.9度/17.9   近接 ( 30,-46) 6.83/5.1度/13.8
+        //   近接 (-56,  4) 8.65/1.3度/14.2   近接 ( 20, 14) 8.72/7.2度/28.2
+        //   近接 (-26, 44) 12.38/3.7度/16.7  大型 ( 34, 54) 9.97/1.2度/4.2
+        //   突進 ( 58,-58) 4.96/9.3度/16.1   突進 (-70, 34) 6.92/22.4度/8.9
+        //   遠距離 ( 76,-16) 6.78/8.3度/22.2 遠距離 (-48, 66) 9.57/10.4度/14.3
+        //   飛行 (-12,-24) 7.24/3.9度/15.3   飛行 (  8, 52) 13.62/8.1度/22.1
         private static readonly Vector2[] HomePositions =
         {
             new Vector2(-30f, -40f),
@@ -27,6 +27,21 @@ namespace KuutabiOpenWorld.Enemy
             new Vector2(20f, 14f),
             new Vector2(-26f, 44f),
             new Vector2(34f, 54f),
+            new Vector2(58f, -58f),
+            new Vector2(-70f, 34f),
+            new Vector2(76f, -16f),
+            new Vector2(-48f, 66f),
+            new Vector2(-12f, -24f),
+            new Vector2(8f, 52f),
+        };
+
+        private static readonly EnemyKind[] HomeKinds =
+        {
+            EnemyKind.Melee, EnemyKind.Melee, EnemyKind.Melee,
+            EnemyKind.Melee, EnemyKind.Melee, EnemyKind.Large,
+            EnemyKind.Charger, EnemyKind.Charger,
+            EnemyKind.Ranged, EnemyKind.Ranged,
+            EnemyKind.Flying, EnemyKind.Flying,
         };
 
         private static readonly List<EnemyController> Enemies = new List<EnemyController>();
@@ -49,19 +64,23 @@ namespace KuutabiOpenWorld.Enemy
 
             for (int i = 0; i < count; i++)
             {
+                EnemyKind kind = HomeKinds[i];
+                int kindIndex = (int)kind;
                 Vector2 home = ResolveHomePosition(HomePositions[i]);
                 float scale = Mathf.Lerp(
-                    KuutabiConfig.EnemyScaleMin,
-                    KuutabiConfig.EnemyScaleMax,
+                    KuutabiConfig.EnemyKindScaleMin[kindIndex],
+                    KuutabiConfig.EnemyKindScaleMax[kindIndex],
                     (float)random.NextDouble());
-                Color tint = i % 2 == 0
-                    ? KuutabiConfig.EnemyTintA
-                    : KuutabiConfig.EnemyTintB;
+                // 近接は既存2色を交互に、他は種類色を使う
+                Color tint = kind == EnemyKind.Melee
+                    ? (i % 2 == 0 ? KuutabiConfig.EnemyTintA : KuutabiConfig.EnemyTintB)
+                    : KuutabiConfig.EnemyKindTints[kindIndex];
 
-                var go = new GameObject("[Kuutabi] Enemy" + (i + 1));
+                var go = new GameObject("[Kuutabi] Enemy" + (i + 1) + "-" + kind);
                 go.transform.SetParent(parent, false);
                 var enemy = go.AddComponent<EnemyController>();
                 enemy.Init(
+                    kind,
                     new Vector3(home.x, 0f, home.y),
                     tint,
                     scale,

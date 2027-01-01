@@ -80,33 +80,76 @@ namespace KuutabiOpenWorld
         public const float VignetteIntensity = 0.18f;
         public const float VignetteSmoothness = 0.45f;
 
-        // ---- 敵（第一弾、ENEMY-DESIGN.md） ----
-        public const int EnemyCount = 6;                    // 配置数
-        public const float EnemyMaxHealth = 60f;            // 最大HP
-        public const float EnemyAttackPower = 8f;           // 攻撃力
-        public const float EnemySenseRange = 14f;           // 主人公に気付く距離(m)
-        public const float EnemyLoseRange = 22f;            // 追跡をやめる距離(m)
-        public const float EnemyAttackRange = 2.2f;         // 攻撃が届く距離(m)
-        public const float EnemyAttackCooldown = 1.6f;      // 攻撃間隔(秒)
-        public const float EnemyAttackHitDelay = 0.45f;     // 攻撃開始から当たり判定までの秒数
-        public const float EnemyWalkSpeed = 1.2f;           // 徘徊速度(m/s)
-        public const float EnemyRunSpeed = 3.8f;            // 追跡速度(m/s)
+        // ---- 敵（ENEMY-DESIGN.md。大型化・種類追加 2027-01-01） ----
+        // 種類の並び: 0=近接 1=大型 2=突進 3=遠距離 4=飛行（EnemyKindと同順）
+        public const int EnemyCount = 12;                   // 配置数
+        public static readonly float[] EnemyKindMaxHealth = { 90f, 180f, 80f, 70f, 70f };
+        public static readonly float[] EnemyKindAttackPower = { 10f, 16f, 12f, 9f, 11f };
+        public static readonly float[] EnemyKindSenseRange = { 14f, 16f, 18f, 20f, 16f };
+        public static readonly float[] EnemyKindLoseRange = { 22f, 26f, 28f, 30f, 26f };
+        public static readonly float[] EnemyKindAttackRange = { 2.4f, 3.4f, 2.2f, 16f, 9f };
+        public static readonly float[] EnemyKindAttackCooldown = { 1.6f, 2.2f, 2.5f, 2.8f, 2.2f };
+        public static readonly float[] EnemyKindWalkSpeed = { 1.3f, 0.9f, 1.5f, 1.4f, 2.0f };
+        public static readonly float[] EnemyKindRunSpeed = { 3.8f, 2.8f, 4.2f, 3.6f, 5.0f };
+        // 種類ごとの目標全高(m)。モデルごとに基準サイズが違っても、
+        // 目標全高へスケール補正してそろえる（くうたびキャラ差し替え前提）。
+        public static readonly float[] EnemyKindTargetHeight = { 2.8f, 4.5f, 2.5f, 2.6f, 2.3f };
+        // 個体差の倍率（目標全高にかける）。近接は2.5〜3.2m、大型は4.5〜5.0mになる
+        public static readonly float[] EnemyKindScaleMin = { 0.9f, 1.0f, 0.9f, 0.9f, 0.9f };
+        public static readonly float[] EnemyKindScaleMax = { 1.15f, 1.1f, 1.1f, 1.1f, 1.1f };
+        // 大型のみ第二形態モデル流用（基準全高4.13m）。他は第一形態（基準全高1.74m）
+        public static readonly int[] EnemyKindFormIndex = { 0, 1, 0, 0, 0 };
+        public const float EnemyAttackHitDelay = 0.45f;     // 近接・大型の攻撃開始から当たり判定まで(秒)
         public const float EnemyTurnSpeed = 6f;             // 向きの追従の速さ
         public const float EnemyWanderRadius = 10f;         // 徘徊範囲の半径(m)
         public const float EnemyRespawnSeconds = 15f;       // 死亡から復活までの秒数
         public const float EnemyKnockbackSpeed = 2.5f;      // 被弾時のノックバック初速(m/s)
         public const float EnemyMinGroundHeight = 0.2f;     // これより低い地面（海・浅瀬）へは入らない
-        public const float EnemyScaleMin = 0.8f;            // 大きさ違いの下限（第一形態比）
-        public const float EnemyScaleMax = 1.3f;            // 大きさ違いの上限（第一形態比）
-        public const float EnemyFarUpdateDistance = 80f;    // これより遠い敵は更新を間引く(m)
-        public const float EnemyFarUpdateInterval = 0.25f;  // 遠距離の敵の更新間隔(秒)
-        public const float EnemyHealthBarWidth = 1.1f;      // HPバーの幅(m)
-        public const float EnemyHealthBarHeight = 0.14f;    // HPバーの高さ(m)
-        public const float EnemyHealthBarShowDistance = 45f; // HPバーを表示する距離(m)
 
-        // 敵の色違い2種（主人公モデル流用時の色寄せ先）
-        public static readonly Color EnemyTintA = new Color(0.85f, 0.30f, 0.45f); // 赤紫系
-        public static readonly Color EnemyTintB = new Color(0.20f, 0.70f, 0.62f); // 青緑系
+        // 突進型
+        public const float EnemyChargeTelegraphSeconds = 0.7f; // 予備動作（stomp）の時間(秒)
+        public const float EnemyChargeSpeed = 11f;             // 突進速度(m/s)
+        public const float EnemyChargeMaxDistance = 14f;       // 突進の最大距離(m)
+        public const float EnemyChargeMinTriggerRange = 6f;    // 突進を始める最小距離(m)
+        public const float EnemyChargeMaxTriggerRange = 16f;   // 突進を始める最大距離(m)
+        public const float EnemyChargeContactMargin = 0.5f;    // 接触判定の余裕(m)
+
+        // 遠距離型
+        public const float EnemyRangedKeepMinDistance = 10f;   // 保ちたい距離の下限(m)
+        public const float EnemyRangedKeepMaxDistance = 14f;   // 保ちたい距離の上限(m)
+        public const float EnemyProjectileSpeed = 14f;         // 弾の速度(m/s)
+        public const float EnemyProjectileLifeSeconds = 3f;    // 弾の寿命(秒)
+        public const float EnemyProjectileHitRadius = 1.0f;    // 弾が当たる距離(m)
+        public const float EnemyProjectileRadius = 0.28f;      // 弾の見た目の半径(m)
+        public const int EnemyProjectileMaxPerEnemy = 3;       // 敵1体あたりの弾の同時存在上限
+        public const float EnemyProjectileFireDelay = 0.5f;    // breath開始から発射まで(秒)
+
+        // 飛行型
+        public const float EnemyFlyingHoverHeight = 3f;        // 浮遊高度（地面から、m）
+        public const float EnemyFlyingDiveSpeed = 13f;         // 急降下の速度(m/s)
+        public const float EnemyFlyingContactMargin = 0.6f;    // 急降下の接触判定の余裕(m)
+
+        // 軽量化: 遠距離の敵はAI・アニメ更新を間引く（実機FPS188で重い感想への対応）
+        public const float EnemyFarUpdateDistance = 60f;       // これより遠い敵は間引く(m)
+        public const float EnemyFarUpdateInterval = 0.25f;     // 60m超の更新間隔(秒)
+        public const float EnemyVeryFarUpdateDistance = 100f;  // さらに遠い敵は強く間引く(m)
+        public const float EnemyVeryFarUpdateInterval = 0.5f;  // 100m超の更新間隔(秒)
+        public const float EnemyHealthBarWidth = 1.1f;         // HPバーの幅の基準(m)。体の大きさで拡大
+        public const float EnemyHealthBarHeight = 0.14f;       // HPバーの高さの基準(m)
+        public const float EnemyHealthBarShowDistance = 45f;   // HPバーを表示する距離(m)
+
+        // 種類ごとの色（主人公モデル流用時の色寄せ先。近接は既存2色を交互に使う）
+        public static readonly Color EnemyTintA = new Color(0.85f, 0.30f, 0.45f); // 近接・赤紫系
+        public static readonly Color EnemyTintB = new Color(0.20f, 0.70f, 0.62f); // 近接・青緑系
+        public static readonly Color[] EnemyKindTints =
+        {
+            new Color(0.85f, 0.30f, 0.45f), // 近接（実際はA/B交互）
+            new Color(0.45f, 0.20f, 0.75f), // 大型・濃紫
+            new Color(0.95f, 0.55f, 0.15f), // 突進・橙
+            new Color(0.35f, 0.85f, 0.30f), // 遠距離・緑
+            new Color(0.30f, 0.55f, 0.95f), // 飛行・青
+        };
+        public static readonly Color EnemyProjectileColor = new Color(0.55f, 1f, 0.35f); // 弾の発光色
 
 
         // ---- 主人公アクション（フロント担当から移行、2027-01-01） ----
@@ -141,7 +184,77 @@ namespace KuutabiOpenWorld
         public const float HitStopSeconds = 0.05f;         // ヒットストップ時間(秒)
         public const float FinisherHitStopSeconds = 0.09f; // 最終段・スキルのヒットストップ時間(秒)
         public const float HitStopSpeedScale = 0.15f;      // ヒットストップ中の主人公再生速度倍率
-        public const int HitParticleCount = 14;            // ヒット粒子の数（1体あたり）
+        public const int HitParticleCount = 12;            // ヒット粒子の数（1体あたり、軽量化で14→12）
+        public const int HitParticleMaxParticles = 160;   // ヒット粒子プールの上限（各色、軽量化で260→160）
+
+        // ---- コンボの緩急と腕の振り（kani: 大きく・緩急・曲線軌道） ----
+        // 区切りはクリップ再生位置(0〜1)。判定は ComboHitProgress の瞬間に発生し、
+        // 補助回転の振り下ろし頂点と一致させる（従来は押した瞬間に判定していた）。
+        public static readonly float[] ComboWindupEnd = { 0.24f, 0.22f, 0.26f, 0.30f };   // 溜め終わり
+        public static readonly float[] ComboHitProgress = { 0.36f, 0.34f, 0.38f, 0.48f }; // 振り下ろし頂点＝判定
+        public static readonly float[] ComboHoldEnd = { 0.48f, 0.46f, 0.52f, 0.62f };     // 命中点の間終わり
+        // 区間ごとの再生速度倍率（溜めはゆっくり、振り下ろしは速く、間は遅く、戻りはゆっくり）。
+        // 総時間は従来比 約0.96〜1.07倍に収め、つなぎ(再生位置60%)の感触を大きく変えない。
+        public static readonly float[] ComboWindupSpeed = { 0.85f, 0.85f, 0.80f, 0.80f };
+        public static readonly float[] ComboStrikeSpeed = { 2.40f, 2.40f, 2.20f, 2.20f };
+        public static readonly float[] ComboHoldSpeed = { 0.55f, 0.55f, 0.60f, 0.50f };
+        public static readonly float[] ComboRecoverySpeed = { 1.25f, 1.25f, 1.20f, 1.15f };
+        public const float ComboAnticipationRatio = 0.07f;  // 振り上げ前の小さな逆引き区間(再生位置)
+        public const float ComboAnticipationScale = 0.16f;  // 逆引きの大きさ(振り幅に対する割合)
+        public const float ComboOvershootScale = 1.12f;     // 振り切った直後の余韻(振り幅に対する割合)
+        // 補助回転の振り幅(度)。正=振り上げ側(後ろ)、負=振り下ろし側(前)への上乗せ。
+        // 肩→上腕→前腕→手の順に遅延させ、手先が弧を描く(曲線軌道)。
+        public static readonly float[] ComboShoulderSwing = { 34f, 30f, 24f, 40f };   // 主腕の肩(前後)
+        public static readonly float[] ComboUpperArmSwing = { 40f, 36f, 28f, 48f };   // 主腕の上腕(前後)
+        public static readonly float[] ComboForearmSwing = { 26f, 30f, 20f, 34f };    // 主腕の前腕(しなり)
+        public static readonly float[] ComboHandSwing = { 20f, 24f, 16f, 28f };       // 主腕の手(振り切り)
+        public static readonly float[] ComboArmOpenSwing = { 18f, 30f, 26f, 22f };    // 腕の開き(外→内へ巻き込む)
+        public static readonly float[] ComboTorsoTwist = { 15f, 17f, 11f, 8f };       // 体の捻り(度)
+        public static readonly float[] ComboTorsoPitch = { 13f, 11f, 12f, 19f };      // 体の前後倒れ(度)
+        public static readonly float[] ComboHipSink = { 0.035f, 0.030f, 0.045f, 0.070f }; // 沈み込み(m、第一形態基準)
+        public static readonly float[] ComboSwingFormScale = { 1.0f, 0.85f };         // 形態別振り幅倍率(巨体は控えめ)
+        // ノードごとの遅延(再生位置の割合)。肩が先に振り上げ、手は遅れてついてくる。
+        // ただし振り下ろし区間は遅延分だけ圧縮し、全ノードが判定(ComboHitProgress)の
+        // 瞬間に振り切り位置へそろう(QA指摘: 遅延0.09では手が判定の約0.15秒後に
+        // 振り切れ、判定瞬間はまだ振り上げ側に残っていた)。遅延の総量も0.09→0.06へ縮めた。
+        public const float ComboDelayShoulder = 0.00f;
+        public const float ComboDelayUpperArm = 0.02f;
+        public const float ComboDelayForearm = 0.04f;
+        public const float ComboDelayHand = 0.06f;
+        public const float ComboDelayTorso = 0.015f;
+        public const float ComboDelayHips = 0.00f;
+        // 1段目attackの主腕が右腕かどうか(形態別)。実測: 第一形態のattackは右腕主
+        // (upperArmR最大93度)、第二形態のattackは左腕主(upperArmL最大139度)で、
+        // 補助回転の主腕を形態ごとにクリップへ合わせる(QA指摘の食い違い修正)。
+        // 他の段(claw_swipe=左、kick/heavy_slam=両腕)は両形態とも同じ。
+        public static readonly bool[] ComboAttackMainArmIsRight = { true, false };
+        public const float AttackFacingLockSeconds = 0.35f; // 攻撃・スキル開始時の向き固定時間(秒)
+        // コンボは判定が発生するまで向き固定を続け、判定後この時間だけ余分に保つ
+        // (最終段は判定まで約0.70秒あり、固定0.35秒では判定前に切れていた。QA指摘)。
+        public const float ComboFacingHoldAfterHitSeconds = 0.15f;
+
+        // ---- 骨格相当の滑らか化（kani: かくかくする動きへの対応） ----
+        // クリップ評価後の各パーツ回転へ指数平滑を掛け、疎なキーの速度の角を丸める。
+        // 振り下ろし中は平滑を弱めて鈍らせない。数値が大きいほど追従が速い。
+        public const float JointSmoothRate = 16f;           // 通常時(待機・歩行・溜め・戻り)
+        public const float JointSmoothRateStrike = 34f;     // 振り下ろし中
+        public const float SecondarySpringStiffness = 90f;  // 二次動作(頭・顎・core)のばね強さ
+        public const float SecondarySpringDamping = 11f;    // 二次動作の減衰(大きいほど早く収まる)
+        public const float SecondaryHeadScale = 0.45f;      // 体の捻り・倒れに対する頭の遅れ量
+        public const float SecondaryJawScale = 0.30f;       // 顎の遅れ量
+        public const float SecondaryCoreScale = 0.35f;      // coreの遅れ量
+        public const float BreathingPitchDegrees = 0.9f;    // 待機時の微細な呼吸(度)
+        public const float BreathingRate = 1.35f;           // 呼吸の速さ(rad/秒)
+        public static readonly float[] WalkSwayAmplitude = { 0.016f, 0.036f }; // 歩行の左右重心移動(m、形態別)
+        public static readonly float[] WalkBobExtraAmplitude = { 0.010f, 0.018f }; // 上下動の追加分(m。クリップ分と二重にしない控えめ値)
+        public const float LandingSquashMin = 0.78f;        // 着地潰れの下限(落下速度で決まる)
+        public const float LandingSquashPerSpeed = 0.016f;  // 落下速度1m/sあたりの潰れ量
+        public const float SquashSpringStiffness = 120f;    // 潰れ・伸びの跳ね返りばね
+        public const float SquashSpringDamping = 10f;       // 同・減衰
+        public const float JumpStretchScale = 1.09f;        // ジャンプ開始時の伸び
+        public const float TurnSmoothTime = 0.14f;          // 方向転換の向き追従の滑らかさ(秒)
+        public const float AttackFacingSmoothTime = 0.07f;  // 攻撃時にカメラ方向へ向く滑らかさ(秒。判定はカメラ方向で固定)
+        public const float OneShotCrossFadeSeconds = 0.12f; // 一回再生同士(コンボ段間等)の重ね合わせ時間(秒)
 
         // ---- スキル複数化（E=ブレス、Q=ベノムノヴァ、K=技） ----
         public const float BreathDamage = 22f;             // Eブレスのダメージ
@@ -156,7 +269,7 @@ namespace KuutabiOpenWorld
         public const float VenomNovaBeamCorridorScale = 2.4f; // ビーム回廊判定の半幅倍率（芯半径×この値＋相手半径）
         public static readonly float[] VenomNovaBeamRadius = { 0.22f, 0.42f }; // ビームの太さ(m、形態別)
         public const float VenomNovaChargeSeconds = 0.38f; // 発動からビーム発射まで(秒)
-        public const float VenomNovaBeamSeconds = 0.38f;   // ビーム表示時間(秒)
+        public const float VenomNovaBeamSeconds = 0.46f;   // ビーム表示時間(秒)。重々しさのため0.38→0.46(判定は発射瞬間のまま)
         public const float VenomNovaBombDamage = 12f;      // 爆発のダメージ（1体につき1回まで）
         public static readonly int[] VenomNovaBombCount = { 5, 8 }; // 胞子爆弾の数（形態別）
         public const float VenomNovaBombRadius = 2.3f;     // 爆発半径(m、第一形態基準)
@@ -166,7 +279,32 @@ namespace KuutabiOpenWorld
         public const float VenomNovaChargePlaybackSpeed = 1.70f; // beam_charge再生速度
         public const float VenomNovaThrowPlaybackSpeed = 1.60f;  // throw再生速度
         public const float VenomNovaEffectSeconds = 0.65f; // リング演出の時間(秒)
-        public const int VenomNovaParticleCount = 90;      // 胞子粒子の数（爆発1回あたり上限）
+        public const int VenomNovaParticleCount = 64;      // 胞子粒子の数（爆発1回あたり、軽量化で90→64。粒を大きくして見た目維持）
+        // ビーム粒子は総数を増やさず配分を見直す(閃光24→16、着弾32→24、螺旋36を新設)。
+        // 溜めの集光粒子も毎フレーム2個から総数18個へ抑え、発射まわり合計は従来以下にする。
+        public const int VenomNovaBeamParticleCount = 16;  // ビーム発射口の閃光粒子
+        public const int VenomNovaImpactParticleCount = 24; // ビーム着弾の火花粒子
+        public const int VenomNovaSpiralParticleCount = 36; // ビーム周囲を螺旋に巻く粒子
+        public const int VenomNovaChargeParticleCount = 18; // 溜め中に発射口へ集まる粒子(総数)
+        // ビームの層構造(半径m、形態別)。芯は白熱、内側は濃紫で旧グロー半径とほぼ同等、
+        // 外側は薄い紫のハロー。判定の回廊半幅は従来どおり
+        // VenomNovaBeamRadius×VenomNovaBeamCorridorScale+TargetBodyRadius で変えない
+        // (濃く見える内側までが当たり幅の目安、ハローは薄くしてずれを抑える)。
+        public static readonly float[] VenomNovaBeamCoreRadius = { 0.30f, 0.55f };   // 芯(旧0.22/0.42から太く)
+        public static readonly float[] VenomNovaBeamInnerRadius = { 0.60f, 1.02f };  // 内側(旧グロー0.53/1.01相当)
+        public static readonly float[] VenomNovaBeamOuterRadius = { 0.95f, 1.50f };  // 外側ハロー(薄い)
+        public const float VenomNovaBeamBurstScale = 1.35f;  // 発射直後の膨らみ倍率
+        public const float VenomNovaBeamConvergeScale = 0.82f; // 収束後の太さ倍率
+        public const float VenomNovaChargeLightIntensity = 55f;  // 溜め中の集光ライト強度(上限)
+        public const float VenomNovaBeamLightIntensity = 140f;   // 発射時の点光源強度(旧90)
+        public const float VenomNovaBeamLightRange = 22f;        // 同・届く距離(m、旧16)
+        public const float VenomNovaLightDecayPerSecond = 260f;  // 点光源の減衰/秒(旧320、余韻を長く)
+        public const float VenomNovaFireShake = 0.09f;       // 発射時のカメラ揺れ(旧0.05)
+        public const float VenomNovaExplosionShake = 0.045f; // 胞子爆発のカメラ揺れ(旧0.035)
+        public const float VenomNovaRecoilPitchDegrees = 10f; // 発射反動の体のけぞり(度)
+        public const float VenomNovaRecoilArmDegrees = 24f;   // 発射反動の腕の跳ね上がり(度)
+        public const float VenomNovaRecoilSeconds = 0.45f;    // 反動の収まる時間(秒)
+        public const float VenomNovaChargeArmDegrees = 26f;   // 溜め中の腕の引き上げ(度)
         public const float SkillCooldownSeconds = 5f;      // K技の再使用待ち(秒)
 
         // ---- アニメーションのつながり ----
@@ -185,11 +323,20 @@ namespace KuutabiOpenWorld
         public const float HeroSaturationScale = 1.18f;     // 彩度の倍率
         public const float HeroValueScale = 0.92f;          // 明度の倍率
 
-        // ---- 描画の上限（実機FPS279の余裕を質へ回しつつ上限を明示） ----
+        // ---- 描画の上限（実機FPS188で重いとの感想を受け軽量化。見た目維持が前提） ----
         public const float CameraFarClip = 700f;            // カメラの描画距離上限(m)。外海900m四方は水平線として残る
-        public const float ShadowDistanceCap = 180f;        // 影距離の上限(m)。World側設定と同値で上書きしない
-        public const int MsaaCap = 4;                       // MSAAの上限倍率
-        public const int DustMaxParticles = 160;            // 足元土煙のパーティクル上限
+        public const float ShadowDistanceCap = 120f;        // 影距離の上限(m)。軽量化で180→120（島の見渡しでは遠景の影が薄れる程度）
+        public const int ShadowCascadeCap = 2;              // 影カスケード数の上限（URPアセット側へ適用）
+        public const int MainLightShadowResolutionCap = 2048; // 主光源の影解像度上限
+        public const int AdditionalLightShadowResolutionCap = 1024; // 追加光源の影解像度上限
+        public const int MsaaCap = 2;                       // MSAAの上限倍率。軽量化で4→2（輪郭のギザギザは実機確認）
+        public const int DustMaxParticles = 96;             // 足元土煙のパーティクル上限。軽量化で160→96
+        // ポストプロセス等の自動段階落とし（FPSが落ちたときだけ。188fpsの通常時は発動しない）
+        public const float AutoQualityDropFps = 50f;        // これ未満が続いたら1段階落とす
+        public const float AutoQualityRecoverFps = 90f;     // これ超が続いたら1段階戻す（ヒステリシス）
+        public const float AutoQualityDropSeconds = 3f;     // 落とすまでの持続時間(秒)
+        public const float AutoQualityRecoverSeconds = 10f; // 戻すまでの持続時間(秒)
+        public const float ReducedRenderScale = 0.85f;      // 最終段階での描画解像度倍率
 
         // ---- 配置の密度 ----
         public const int TreeCount = 420;

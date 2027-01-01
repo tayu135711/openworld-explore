@@ -25,6 +25,17 @@ namespace KuutabiOpenWorld.Player
         public bool VolumeApplied { get; private set; }
         private int _appliedOverrides;
 
+        // 自動品質段階（0=通常、1=ビネット無効＋ブルーム簡易、2=さらに描画解像度とMSAAを落とす）。
+        // FPSが落ちたときだけ段階的に落とし、十分回復したら戻す（ヒステリシス付き）。
+        // 実機FPS188の通常時は発動しない想定で、重い場面での保険。
+        public int QualityTier { get; private set; }
+        private float _frameTimeEma;
+        private float _lowFpsTimer;
+        private float _highFpsTimer;
+        private object _bloomComponent;
+        private object _vignetteComponent;
+        private float _baseRenderScale = -1f; // URPアセットの元の描画解像度倍率（未取得は-1）
+
         // ブートストラップ側で付けなくても土台が立つよう、再生開始時に自動で用意する。
         // 統合側で明示的に付ける場合は、この自動生成を外してよい。
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -60,6 +71,55 @@ namespace KuutabiOpenWorld.Player
                 ApplyCamera(Camera.main);
                 _appliedCamera = Camera.main;
             }
+            UpdateAutoQuality(Time.unscaledDeltaTime);
+        }
+
+        private void UpdateAutoQuality(float dt)
+        {
+            if (dt <= 0f || dt > 0.5f) return; // 起動直後や一時停止の大きなdtは数えない
+            _frameTimeEma = _frameTimeEma <= 0f
+                ? dt
+                : _frameTimeEma + (dt - _frameTimeEma) * (dt / (dt + 0.5f));
+            float fps = 1f / Mathf.Max(0.0001f, _frameTimeEma);
+
+            if (fps < KuutabiConfig.AutoQualityDropFps)
+            {
+                _lowFpsTimer += dt;
+                _highFpsTimer = 0f;
+                if (_lowFpsTimer >= KuutabiConfig.AutoQualityDropSeconds && QualityTier < 2)
+                {
+                    _lowFpsTimer = 0f;
+                    SetQualityTier(QualityTier + 1);
+                }
+            }
+            else if (fps > KuutabiConfig.AutoQualityRecoverFps)
+            {
+                _highFpsTimer += dt;
+                _lowFpsTimer = 0f;
+                if (_highFpsTimer >= KuutabiConfig.AutoQualityRecoverSeconds && QualityTier > 0)
+                {
+                    _highFpsTimer = 0f;
+                    SetQualityTier(QualityTier - 1);
+                }
+            }
+            else
+            {
+                _lowFpsTimer = 0f;
+                _highFpsTimer = 0f;
+            }
+        }
+
+        private void SetQualityTier(int tier)
+        {
+            QualityTier = Mathf.Clamp(tier, 0, 2);
+            // ブルームは残す。段階1ではビネットを切り、ブルームの高品質フィルタを切る。
+            if (_vignetteComponent != null)
+                SetMember(_vignetteComponent, "active", QualityTier == 0);
+            if (_bloomComponent != null)
+                SetParameter(_bloomComponent, "highQualityFiltering", QualityTier == 0);
+            // 段階2では描画解像度とMSAAも落とす（戻すときは上限値まで）。
+            ApplyUrpAssetCaps();
+            Debug.Log("[Kuutabi] 描画品質段階を " + QualityTier + " にしました。");
         }
 
         private static void ApplyFogAndAmbient()
@@ -75,7 +135,7 @@ namespace KuutabiOpenWorld.Player
             RenderSettings.ambientGroundColor = KuutabiConfig.SandColor * 0.55f;
         }
 
-        private static void ApplyCamera(Camera camera)
+        private void ApplyCamera(Camera camera)
         {
             if (camera == null) return;
             camera.allowHDR = true;
@@ -92,6 +152,80 @@ namespace KuutabiOpenWorld.Player
                 QualitySettings.antiAliasing = KuutabiConfig.MsaaCap;
             if (QualitySettings.shadowDistance > KuutabiConfig.ShadowDistanceCap)
                 QualitySettings.shadowDistance = KuutabiConfig.ShadowDistanceCap;
+            if (QualitySettings.shadowCascades > KuutabiConfig.ShadowCascadeCap)
+                QualitySettings.shadowCascades = KuutabiConfig.ShadowCascadeCap;
+
+            // URPでは影距離・カスケード・影解像度・MSAAはURPアセット側の設定が
+            // 優先され、QualitySettings側の上限だけでは効かないことがある。
+            // そのためアセット側へもリフレクションで上限を掛ける（失敗しても止まらない）。
+            ApplyUrpAssetCaps();
+        }
+
+        private void ApplyUrpAssetCaps()
+        {
+            try
+            {
+                object asset = GraphicsSettings.currentRenderPipeline;
+                if (asset == null) asset = QualitySettings.renderPipeline;
+                if (asset == null) return;
+
+                CapFloatMember(asset, "shadowDistance", KuutabiConfig.ShadowDistanceCap);
+                CapIntMember(asset, "shadowCascadeCount", KuutabiConfig.ShadowCascadeCap);
+                CapIntMember(asset, "mainLightShadowmapResolution",
+                    KuutabiConfig.MainLightShadowResolutionCap);
+                CapIntMember(asset, "additionalLightsShadowmapResolution",
+                    KuutabiConfig.AdditionalLightShadowResolutionCap);
+
+                int msaaCap = QualityTier >= 2 ? 1 : KuutabiConfig.MsaaCap;
+                CapIntMember(asset, "msaaSampleCount", msaaCap);
+                if (QualityTier < 2)
+                {
+                    // 段階を戻したとき、MSAAが1のままにならないよう上限値へ戻す。
+                    object msaa = GetMemberValue(asset, "msaaSampleCount");
+                    if (msaa is int && (int)msaa < KuutabiConfig.MsaaCap)
+                        SetMember(asset, "msaaSampleCount", KuutabiConfig.MsaaCap);
+                }
+
+                object renderScale = GetMemberValue(asset, "renderScale");
+                if (renderScale is float)
+                {
+                    if (_baseRenderScale < 0f) _baseRenderScale = (float)renderScale;
+                    float target = QualityTier >= 2
+                        ? Mathf.Min(_baseRenderScale, KuutabiConfig.ReducedRenderScale)
+                        : _baseRenderScale;
+                    if (Mathf.Abs((float)renderScale - target) > 0.001f)
+                        SetMember(asset, "renderScale", target);
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Kuutabi] URPアセットへ描画上限を適用できませんでした: " + e.Message);
+            }
+        }
+
+        private static object GetMemberValue(object target, string name)
+        {
+            Type type = target.GetType();
+            PropertyInfo property = type.GetProperty(name);
+            if (property != null && property.CanRead)
+                return property.GetValue(target, null);
+            FieldInfo field = type.GetField(name);
+            if (field != null) return field.GetValue(target);
+            return null;
+        }
+
+        private static void CapFloatMember(object target, string name, float cap)
+        {
+            object value = GetMemberValue(target, name);
+            if (value is float && (float)value > cap)
+                SetMember(target, name, cap);
+        }
+
+        private static void CapIntMember(object target, string name, int cap)
+        {
+            object value = GetMemberValue(target, name);
+            if (value is int && (int)value > cap)
+                SetMember(target, name, cap);
         }
 
         private void ApplyVolume()
@@ -130,7 +264,7 @@ namespace KuutabiOpenWorld.Player
                 SetMember(volume, "sharedProfile", _profile);
             }
 
-            AddOverride("UnityEngine.Rendering.Universal.Bloom", component =>
+            _bloomComponent = AddOverride("UnityEngine.Rendering.Universal.Bloom", component =>
             {
                 SetParameter(component, "threshold", KuutabiConfig.BloomThreshold);
                 SetParameter(component, "intensity", KuutabiConfig.BloomIntensity);
@@ -145,7 +279,7 @@ namespace KuutabiOpenWorld.Player
                 SetParameter(component, "contrast", KuutabiConfig.ColorContrast);
                 SetParameter(component, "saturation", KuutabiConfig.ColorSaturation);
             });
-            AddOverride("UnityEngine.Rendering.Universal.Vignette", component =>
+            _vignetteComponent = AddOverride("UnityEngine.Rendering.Universal.Vignette", component =>
             {
                 SetParameter(component, "intensity", KuutabiConfig.VignetteIntensity);
                 SetParameter(component, "smoothness", KuutabiConfig.VignetteSmoothness);
@@ -156,13 +290,13 @@ namespace KuutabiOpenWorld.Player
                 Debug.LogWarning("[Kuutabi] ポストプロセスを1つも適用できませんでした。");
         }
 
-        private void AddOverride(string typeName, Action<object> configure)
+        private object AddOverride(string typeName, Action<object> configure)
         {
             Type type = FindType(typeName);
             if (type == null)
             {
                 Debug.LogWarning("[Kuutabi] ポストプロセス " + typeName + " が見つからないため飛ばします。");
-                return;
+                return null;
             }
 
             MethodInfo addMethod = _profile.GetType().GetMethod(
@@ -170,7 +304,7 @@ namespace KuutabiOpenWorld.Player
             if (addMethod == null)
             {
                 Debug.LogWarning("[Kuutabi] VolumeProfile.Add が見つからないため、ポストプロセスを飛ばします。");
-                return;
+                return null;
             }
 
             // VolumeComponentはComponentではなくScriptableObject派生。
@@ -181,11 +315,10 @@ namespace KuutabiOpenWorld.Player
                 SetMember(component, "active", true);
                 configure(component);
                 _appliedOverrides++;
+                return component;
             }
-            else
-            {
-                Debug.LogWarning("[Kuutabi] ポストプロセス " + typeName + " を追加できませんでした。");
-            }
+            Debug.LogWarning("[Kuutabi] ポストプロセス " + typeName + " を追加できませんでした。");
+            return null;
         }
 
         private static Type FindType(string fullName)

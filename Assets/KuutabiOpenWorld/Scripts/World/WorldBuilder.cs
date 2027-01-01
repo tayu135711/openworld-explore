@@ -111,8 +111,12 @@ namespace KuutabiOpenWorld.World
             sun.shadowStrength = WorldTuning.SunShadowStrength;
             sun.shadowBias = 0.05f;
             sun.shadowNormalBias = 0.6f;
-            QualitySettings.shadowDistance = WorldTuning.ShadowDistance;
-            QualitySettings.shadowCascades = 4;
+            // 影距離は上限としてだけ効かせる（フロント側の上限調整と競合しない。
+            // カスケード等の描画設定はフロント側が持つためここでは上書きしない）
+            float currentShadow = QualitySettings.shadowDistance;
+            QualitySettings.shadowDistance = currentShadow > 0f
+                ? Mathf.Min(currentShadow, WorldTuning.ShadowDistance)
+                : WorldTuning.ShadowDistance;
         }
 
         // ---- 海・池・滝 ----
@@ -140,7 +144,7 @@ namespace KuutabiOpenWorld.World
 
             // 内側の海: 頂点色に浅さ(r)と泡(g)を焼き込む。深度テクスチャに依存しない。
             const float innerSize = 360f;
-            const int seg = 160; // 軽量化: 泡の解像度を保ちつつ頂点を減らす
+            int seg = WorldTuning.SeaSegments; // 軽量化: 泡の解像度を保ちつつ頂点を減らす
             var vertices = new List<Vector3>();
             var colors = new List<Color>();
             var triangles = new List<int>();
@@ -347,13 +351,15 @@ namespace KuutabiOpenWorld.World
             public int Kind; // 0草原 1森 2北 3東 4南
         }
 
+        // 開放化: 森（Kind=1）の配分を 0.34→0.19 へ落とし、草原・北・東・南へ寄せた。
+        // 総数は WorldTuning.TreeDensityScale で間引く（Core の TreeCount は変えない）。
         private static readonly Zone[] TreeZones =
         {
-            new Zone { Center = new Vector2(-58f, 16f), Radius = 42f, Weight = 0.34f, Kind = 1 },
-            new Zone { Center = new Vector2(-6f, -16f), Radius = 52f, Weight = 0.24f, Kind = 0 },
-            new Zone { Center = new Vector2(0f, 66f), Radius = 40f, Weight = 0.18f, Kind = 2 },
-            new Zone { Center = new Vector2(64f, 26f), Radius = 36f, Weight = 0.14f, Kind = 3 },
-            new Zone { Center = new Vector2(6f, -72f), Radius = 36f, Weight = 0.10f, Kind = 4 },
+            new Zone { Center = new Vector2(-58f, 16f), Radius = 42f, Weight = 0.19f, Kind = 1 },
+            new Zone { Center = new Vector2(-6f, -16f), Radius = 52f, Weight = 0.29f, Kind = 0 },
+            new Zone { Center = new Vector2(0f, 66f), Radius = 40f, Weight = 0.20f, Kind = 2 },
+            new Zone { Center = new Vector2(64f, 26f), Radius = 36f, Weight = 0.17f, Kind = 3 },
+            new Zone { Center = new Vector2(6f, -72f), Radius = 36f, Weight = 0.15f, Kind = 4 },
         };
 
         private static void BuildVegetation(Transform parent, System.Random rng)
@@ -379,7 +385,10 @@ namespace KuutabiOpenWorld.World
             var trunkMesh = ProceduralMesh.Cylinder(0.24f, 0.13f, 2.8f, 7);
             var tallTrunkMesh = ProceduralMesh.Cylinder(0.18f, 0.10f, 4.6f, 7);
             var canopyMesh = ProceduralMesh.Blob(1.9f, 0.82f, KuutabiConfig.WorldSeed + 11);
+            var canopyFarMesh = ProceduralMesh.Blob(
+                1.9f, 0.82f, KuutabiConfig.WorldSeed + 11, lon: 6, lat: 3); // 遠景LOD
             var pineMesh = ProceduralMesh.Cone(1.7f, 3.2f, 8, KuutabiConfig.WorldSeed + 13);
+            var pineFarMesh = ProceduralMesh.Cone(1.7f, 3.2f, 6, KuutabiConfig.WorldSeed + 13);
 
             var trunkMatrices = new List<Matrix4x4>();
             var tallTrunkMatrices = new List<Matrix4x4>();
@@ -390,12 +399,25 @@ namespace KuutabiOpenWorld.World
             var pineMatrices = new List<Matrix4x4>();
             var pineDarkMatrices = new List<Matrix4x4>();
 
+            // 開放化: Core の TreeCount は変えず、密度係数で総数を間引く。
+            // ゾーンごとの本数を割り当てて、森が確実に薄くなるようにする。
+            int treeTarget = Mathf.RoundToInt(
+                KuutabiConfig.TreeCount * WorldTuning.TreeDensityScale);
             int placed = 0;
-            int guard = 0;
-            while (placed < KuutabiConfig.TreeCount && guard++ < KuutabiConfig.TreeCount * 40)
+            for (int zoneIndex = 0; zoneIndex < TreeZones.Length; zoneIndex++)
             {
-                var zone = PickZone(rng);
-                if (!TryPickInZone(rng, zone, 2.0f, 14.5f, 0.62f, 6.5f, true, out var pos)) continue;
+                var zone = TreeZones[zoneIndex];
+                int quota = zoneIndex == TreeZones.Length - 1
+                    ? treeTarget - placed
+                    : Mathf.RoundToInt(treeTarget * zone.Weight);
+                int placedInZone = 0;
+                int guard = 0;
+                while (placedInZone < quota && guard++ < quota * 80 + 200)
+                {
+                if (!TryPickInZone(rng, zone, 2.0f, 14.5f, 0.62f, 8.0f, true,
+                        clearingMargin: 2.5f, keepSightlines: true, out var pos)) continue;
+                // 木立に寄せて開けた場所とのメリハリを付ける（一様な間引きにしない）
+                if (rng.NextDouble() > GroveAcceptance(pos, zone.Kind)) continue;
                 float scale = 0.85f + (float)rng.NextDouble() * 0.85f;
                 var rot = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
                 double roll = rng.NextDouble();
@@ -467,40 +489,54 @@ namespace KuutabiOpenWorld.World
                     pos + Vector3.up * 0.05f, Quaternion.identity,
                     Vector3.one * (2.6f * scale)));
                 placed++;
+                placedInZone++;
+                }
             }
 
             var trunkMat = MaterialUtil.TexturedLit(
                 KuutabiConfig.TrunkColor, MakeBarkTexture(), new Vector2(2f, 3f));
             scatter.AddBatch(trunkMesh, trunkMat, trunkMatrices, castShadow: true,
-                WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance);
+                WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
+                chunkSize: WorldTuning.TreeChunkSize);
             scatter.AddBatch(tallTrunkMesh, trunkMat, tallTrunkMatrices, castShadow: true,
-                WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance);
+                WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
+                chunkSize: WorldTuning.TreeChunkSize);
             for (int i = 0; i < canopyMatrices.Length; i++)
             {
                 scatter.AddBatch(canopyMesh, MaterialUtil.Lit(WorldTuning.CanopyPalette[i]),
                     canopyMatrices[i], castShadow: true,
                     WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
-                    WorldTuning.CanopySwayAmplitude);
+                    WorldTuning.CanopySwayAmplitude,
+                    chunkSize: WorldTuning.TreeChunkSize,
+                    farMesh: canopyFarMesh, lodDistance: WorldTuning.TreeLodDistance);
             }
             scatter.AddBatch(canopyMesh,
                 MaterialUtil.Lit(new Color(0.20f, 0.40f, 0.27f)),
                 canopyShadeMatrices, castShadow: false,
                 WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
-                WorldTuning.CanopySwayAmplitude);
+                WorldTuning.CanopySwayAmplitude,
+                chunkSize: WorldTuning.TreeChunkSize,
+                farMesh: canopyFarMesh, lodDistance: WorldTuning.TreeLodDistance);
             scatter.AddBatch(canopyMesh,
                 MaterialUtil.Lit(new Color(0.58f, 0.74f, 0.38f)),
                 canopyLightMatrices, castShadow: false,
                 WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
-                WorldTuning.CanopySwayAmplitude);
+                WorldTuning.CanopySwayAmplitude,
+                chunkSize: WorldTuning.TreeChunkSize,
+                farMesh: canopyFarMesh, lodDistance: WorldTuning.TreeLodDistance);
             scatter.AddBatch(pineMesh, MaterialUtil.Lit(WorldTuning.PineColor),
                 pineMatrices, castShadow: true,
                 WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
-                WorldTuning.CanopySwayAmplitude * 0.6f);
+                WorldTuning.CanopySwayAmplitude * 0.6f,
+                chunkSize: WorldTuning.TreeChunkSize,
+                farMesh: pineFarMesh, lodDistance: WorldTuning.TreeLodDistance);
             scatter.AddBatch(pineMesh, MaterialUtil.Lit(WorldTuning.PineDarkColor),
                 pineDarkMatrices, castShadow: true,
                 WorldTuning.TreeDrawDistance, WorldTuning.TreeShadowDistance,
-                WorldTuning.CanopySwayAmplitude * 0.6f);
-            Debug.Log($"[Kuutabi] 木を {placed} 本配置しました。");
+                WorldTuning.CanopySwayAmplitude * 0.6f,
+                chunkSize: WorldTuning.TreeChunkSize,
+                farMesh: pineFarMesh, lodDistance: WorldTuning.TreeLodDistance);
+            Debug.Log($"[Kuutabi] 木を {placed} 本配置しました（目標 {treeTarget} 本）。");
         }
 
         // ゾーンの傾向に合わせた樹冠色（個体差も混ぜる）
@@ -551,6 +587,8 @@ namespace KuutabiOpenWorld.World
             List<Matrix4x4> groundShadows)
         {
             var rockMesh = ProceduralMesh.Rock(1f, KuutabiConfig.WorldSeed + 23);
+            var rockFarMesh = ProceduralMesh.Rock(
+                1f, KuutabiConfig.WorldSeed + 23, lon: 6, lat: 3); // 遠景LOD
             var rockMatrices = new List<Matrix4x4>[WorldTuning.RockPalette.Length];
             for (int i = 0; i < rockMatrices.Length; i++) rockMatrices[i] = new List<Matrix4x4>();
             int placed = 0;
@@ -566,7 +604,8 @@ namespace KuutabiOpenWorld.World
                 else if (roll < 0.85f) { center = new Vector2(-58f, 16f); radius = 44f; }
                 else { center = Vector2.zero; radius = 108f; }
                 var zone = new Zone { Center = center, Radius = radius, Weight = 1f, Kind = 0 };
-                if (!TryPickInZone(rng, zone, 0.3f, 16f, 1.5f, 4.5f, false, out var pos)) continue;
+                if (!TryPickInZone(rng, zone, 0.3f, 16f, 1.5f, 4.5f, false,
+                        clearingMargin: 1.5f, keepSightlines: false, out var pos)) continue;
                 float scale = 0.4f + (float)Mathf.Pow((float)rng.NextDouble(), 1.6f) * 2.6f;
                 var rot = Quaternion.Euler(
                     (float)rng.NextDouble() * 24f - 12f,
@@ -591,7 +630,9 @@ namespace KuutabiOpenWorld.World
             {
                 scatter.AddBatch(rockMesh, MaterialUtil.Lit(WorldTuning.RockPalette[i]),
                     rockMatrices[i], castShadow: true,
-                    WorldTuning.RockDrawDistance, WorldTuning.RockShadowDistance);
+                    WorldTuning.RockDrawDistance, WorldTuning.RockShadowDistance,
+                    chunkSize: WorldTuning.RockChunkSize,
+                    farMesh: rockFarMesh, lodDistance: WorldTuning.RockLodDistance);
             }
 
             // 小石（地面の細部。近距離のみ描く）
@@ -618,7 +659,8 @@ namespace KuutabiOpenWorld.World
             }
             scatter.AddBatch(pebbleMesh, MaterialUtil.Lit(WorldTuning.RockPalette[1]),
                 pebbleMatrices, castShadow: false,
-                WorldTuning.PebbleDrawDistance, 0f);
+                WorldTuning.PebbleDrawDistance, 0f,
+                chunkSize: WorldTuning.PebbleChunkSize);
         }
 
         // 低木・茂み（地面と木の間を埋める。中距離まで描く）
@@ -626,6 +668,8 @@ namespace KuutabiOpenWorld.World
             InstancedScatter scatter, System.Random rng, List<Matrix4x4> groundShadows)
         {
             var bushMesh = ProceduralMesh.Blob(1f, 0.62f, KuutabiConfig.WorldSeed + 31);
+            var bushFarMesh = ProceduralMesh.Blob(
+                1f, 0.62f, KuutabiConfig.WorldSeed + 31, lon: 6, lat: 3); // 遠景LOD
             var bushMatrices = new List<Matrix4x4>[WorldTuning.BushPalette.Length];
             for (int i = 0; i < bushMatrices.Length; i++) bushMatrices[i] = new List<Matrix4x4>();
             int placed = 0;
@@ -633,7 +677,10 @@ namespace KuutabiOpenWorld.World
             while (placed < WorldTuning.BushCount && guard++ < WorldTuning.BushCount * 30)
             {
                 var zone = PickZone(rng);
-                if (!TryPickInZone(rng, zone, 1.7f, 14f, 0.6f, 3.4f, false, out var pos)) continue;
+                // 開放化: 森の中の低木は間引いて見通しと軽さを優先する
+                if (zone.Kind == 1 && rng.NextDouble() < WorldTuning.ForestBushRejectRate) continue;
+                if (!TryPickInZone(rng, zone, 1.7f, 14f, 0.6f, 4.5f, false,
+                        clearingMargin: 1.0f, keepSightlines: false, out var pos)) continue;
                 float scale = 0.55f + (float)rng.NextDouble() * 0.95f;
                 var rot = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
                 bushMatrices[rng.Next(bushMatrices.Length)].Add(Matrix4x4.TRS(
@@ -654,7 +701,9 @@ namespace KuutabiOpenWorld.World
             {
                 scatter.AddBatch(bushMesh, MaterialUtil.Lit(WorldTuning.BushPalette[i]),
                     bushMatrices[i], castShadow: false,
-                    WorldTuning.BushDrawDistance, 0f, WorldTuning.BushSwayAmplitude);
+                    WorldTuning.BushDrawDistance, 0f, WorldTuning.BushSwayAmplitude,
+                    chunkSize: WorldTuning.BushChunkSize,
+                    farMesh: bushFarMesh, lodDistance: WorldTuning.BushLodDistance);
             }
         }
 
@@ -662,15 +711,17 @@ namespace KuutabiOpenWorld.World
         private static void BuildGroundShadows(
             InstancedScatter scatter, List<Matrix4x4> groundShadows)
         {
-            var discMesh = ProceduralMesh.Disc(1f, 20);
+            var discMesh = ProceduralMesh.Disc(1f, 14);
             var mat = MaterialUtil.Unlit(new Color(0.10f, 0.16f, 0.10f, 0.34f), transparent: true);
             scatter.AddBatch(discMesh, mat, groundShadows, castShadow: false,
-                WorldTuning.GroundShadowDrawDistance, 0f);
+                WorldTuning.GroundShadowDrawDistance, 0f,
+                chunkSize: WorldTuning.GroundShadowChunkSize);
         }
 
         private static void BuildGrassAndFlowers(InstancedScatter scatter, System.Random rng)
         {
-            var grassMesh = ProceduralMesh.GrassTuft(0.6f, KuutabiConfig.WorldSeed + 37);
+            var grassMesh = ProceduralMesh.GrassTuft(
+                0.6f, KuutabiConfig.WorldSeed + 37, WorldTuning.GrassBladesPerTuft);
             var grassLists = new List<Matrix4x4>[WorldTuning.GrassPalette.Length];
             for (int i = 0; i < grassLists.Length; i++) grassLists[i] = new List<Matrix4x4>();
             int placed = 0;
@@ -688,6 +739,12 @@ namespace KuutabiOpenWorld.World
                 float pathD = IslandTerrain.PathDistanceAt(x, z);
                 if (pathD < 2.4f) continue;
                 if (Vector2.Distance(new Vector2(x, z), WorldTuning.PondCenter) < 15f) continue;
+                // 開放化: 森の中の草は間引く（草原の開放感と密度は保つ）
+                float forestDx = x + 58f;
+                float forestDz = z - 16f;
+                float forestFactor = Mathf.Exp(
+                    -(forestDx * forestDx + forestDz * forestDz) / (2f * 36f * 36f));
+                if (rng.NextDouble() < WorldTuning.ForestGrassRejectRate * forestFactor) continue;
                 // 群れ状に生やす（小道の縁は密度を上げる）
                 float patch = Mathf.PerlinNoise(x * 0.03f + 40f, z * 0.03f + 9f);
                 if (patch < 0.36f && pathD > 7f) continue;
@@ -703,7 +760,8 @@ namespace KuutabiOpenWorld.World
                 if (mat != null) mat.SetColor("_BaseColor", WorldTuning.GrassPalette[i]);
                 else mat = MaterialUtil.Lit(WorldTuning.GrassPalette[i], doubleSide: true);
                 scatter.AddBatch(grassMesh, mat, grassLists[i], castShadow: false,
-                    WorldTuning.GrassDrawDistance, 0f);
+                    WorldTuning.GrassDrawDistance, 0f,
+                    chunkSize: WorldTuning.GrassChunkSize);
             }
 
             // 花のパッチ（草原・南・森の縁）
@@ -740,7 +798,8 @@ namespace KuutabiOpenWorld.World
                 if (mat != null) mat.SetColor("_BaseColor", WorldTuning.FlowerColors[i]);
                 else mat = MaterialUtil.Lit(WorldTuning.FlowerColors[i], doubleSide: true);
                 scatter.AddBatch(flowerMesh, mat, flowerLists[i], castShadow: false,
-                    WorldTuning.FlowerDrawDistance, 0f);
+                    WorldTuning.FlowerDrawDistance, 0f,
+                    chunkSize: WorldTuning.FlowerChunkSize);
             }
         }
 
@@ -774,9 +833,11 @@ namespace KuutabiOpenWorld.World
                 placed++;
             }
             scatter.AddBatch(stemMesh, MaterialUtil.Lit(new Color(0.92f, 0.88f, 0.80f)),
-                stemMatrices, castShadow: false, WorldTuning.MushroomDrawDistance, 0f);
+                stemMatrices, castShadow: false, WorldTuning.MushroomDrawDistance, 0f,
+                chunkSize: WorldTuning.MushroomChunkSize);
             scatter.AddBatch(capMesh, MaterialUtil.Emissive(WorldTuning.MushroomCapColor, 0.55f),
-                capMatrices, castShadow: false, WorldTuning.MushroomDrawDistance, 0f);
+                capMatrices, castShadow: false, WorldTuning.MushroomDrawDistance, 0f,
+                chunkSize: WorldTuning.MushroomChunkSize);
         }
 
         private static Zone PickZone(System.Random rng)
@@ -791,10 +852,14 @@ namespace KuutabiOpenWorld.World
             return TreeZones[0];
         }
 
-        /// <summary>ゾーン内から配置点を選ぶ。開始地点・目印・池・小道・見通しを塞がない。</summary>
+        /// <summary>
+        /// ゾーン内から配置点を選ぶ。開始地点・目印・池・小道・見通しを塞がない。
+        /// clearingMargin が 0 以上なら、開けた場所の半径＋その余白の中には置かない。
+        /// </summary>
         private static bool TryPickInZone(
             System.Random rng, Zone zone, float minHeight, float maxHeight,
-            float maxSlope, float minPathDistance, bool keepSightline, out Vector3 pos)
+            float maxSlope, float minPathDistance, bool keepSightline,
+            float clearingMargin, bool keepSightlines, out Vector3 pos)
         {
             float angle = (float)rng.NextDouble() * Mathf.PI * 2f;
             float radius = Mathf.Sqrt((float)rng.NextDouble()) * zone.Radius;
@@ -814,7 +879,55 @@ namespace KuutabiOpenWorld.World
             if (Vector2.Distance(flat, WorldTuning.PondCenter) < 18f) return false;
             // 開始地点から目印への見通し回廊には高いものを置かない
             if (keepSightline && Mathf.Abs(x) < 6.5f && z > -96f && z < 84f) return false;
+            // 戦闘しやすい開けた場所には木・岩・低木を置かない
+            if (clearingMargin >= 0f && IsInCombatClearing(flat, clearingMargin)) return false;
+            // ゾーン間の見通しの通り道には木を置かない
+            if (keepSightlines && IsInSightlineCorridor(flat)) return false;
             return true;
+        }
+
+        private static bool IsInCombatClearing(Vector2 flat, float margin)
+        {
+            foreach (var clearing in WorldTuning.CombatClearings)
+            {
+                if (Vector2.Distance(flat, clearing.Center) < clearing.Radius + margin)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsInSightlineCorridor(Vector2 flat)
+        {
+            foreach (var corridor in WorldTuning.SightlineCorridors)
+            {
+                if (DistanceToSegment(flat, corridor.From, corridor.To) < corridor.HalfWidth)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static float DistanceToSegment(Vector2 point, Vector2 a, Vector2 b)
+        {
+            var ab = b - a;
+            float denom = Mathf.Max(Vector2.Dot(ab, ab), 0.000001f);
+            float t = Mathf.Clamp01(Vector2.Dot(point - a, ab) / denom);
+            return Vector2.Distance(point, a + ab * t);
+        }
+
+        /// <summary>
+        /// 木立のまとまりによる配置の受け入れ率（0〜1）。
+        /// ノイズの高い場所に木を寄せ、低い場所を開けたままにする。
+        /// </summary>
+        private static float GroveAcceptance(Vector3 pos, int zoneKind)
+        {
+            float noise = Mathf.PerlinNoise(pos.x * 0.02f + 13.7f, pos.z * 0.02f + 7.3f);
+            float threshold = WorldTuning.TreeGroveThresholdByKind[
+                Mathf.Clamp(zoneKind, 0, WorldTuning.TreeGroveThresholdByKind.Length - 1)];
+            return Mathf.Clamp01((noise - threshold) * 2.2f + 0.15f);
         }
 
         // ---- 目印と発見場所 ----
@@ -1014,7 +1127,8 @@ namespace KuutabiOpenWorld.World
             var root = new GameObject("[Kuutabi] Clouds");
             root.transform.SetParent(parent, false);
 
-            for (int i = 0; i < KuutabiConfig.CloudCount; i++)
+            int cloudCount = Mathf.Min(KuutabiConfig.CloudCount, WorldTuning.CloudMaxCount);
+            for (int i = 0; i < cloudCount; i++)
             {
                 var cloud = new GameObject("[Kuutabi] Cloud");
                 cloud.transform.SetParent(root.transform, false);
@@ -1029,7 +1143,13 @@ namespace KuutabiOpenWorld.World
                 renderer.sharedMaterial = cloudMat;
                 renderer.shadowCastingMode = ShadowCastingMode.Off;
                 renderer.receiveShadows = false;
-                // 下面の陰（青灰色の層を少し下に重ねる）
+                // 下面の陰（青灰色の層。透明描画を減らすため半分だけ付ける）
+                if (i % 2 != 0)
+                {
+                    cloud.AddComponent<CloudDrifter>().Init(
+                        0.7f + (float)rng.NextDouble() * 0.8f);
+                    continue;
+                }
                 var shade = new GameObject("[Kuutabi] CloudShade");
                 shade.transform.SetParent(cloud.transform, false);
                 shade.transform.localPosition = new Vector3(0.06f, -0.16f, 0.03f);
@@ -1091,11 +1211,12 @@ namespace KuutabiOpenWorld.World
             main.startSpeed = 0.15f;
             main.startSize = size;
             main.startColor = color;
-            main.maxParticles = 420; // 軽量化: 粒子数の上限
+            main.maxParticles = WorldTuning.ParticleMaxCount; // 軽量化: 粒子数の上限
+            main.cullingMode = ParticleSystemCullingMode.PauseAndCatchup;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
 
             var emission = particles.emission;
-            emission.rateOverTime = rate;
+            emission.rateOverTime = rate * WorldTuning.ParticleRateScale;
 
             var shape = particles.shape;
             shape.shapeType = ParticleSystemShapeType.Box;

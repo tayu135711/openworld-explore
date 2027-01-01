@@ -11,19 +11,22 @@ namespace KuutabiOpenWorld.Enemy
         private Transform _barRoot;
         private Transform _foreground;
         private float _heightOffset;
+        private float _widthScale = 1f;
         private bool _visible;
 
-        public void Init(float heightOffset)
+        /// <summary>heightOffset: 頭上の高さ、widthScale: 体の大きさに応じた拡大率。</summary>
+        public void Init(float heightOffset, float widthScale = 1f)
         {
             _heightOffset = heightOffset;
+            _widthScale = Mathf.Max(1f, widthScale);
 
             var rootGo = new GameObject("[Kuutabi] EnemyHealthBar");
             rootGo.transform.SetParent(transform, false);
             rootGo.transform.localPosition = new Vector3(0f, _heightOffset, 0f);
             _barRoot = rootGo.transform;
 
-            float width = KuutabiConfig.EnemyHealthBarWidth;
-            float height = KuutabiConfig.EnemyHealthBarHeight;
+            float width = KuutabiConfig.EnemyHealthBarWidth * _widthScale;
+            float height = KuutabiConfig.EnemyHealthBarHeight * Mathf.Sqrt(_widthScale);
 
             var background = BuildQuad("Background", new Color(0.08f, 0.08f, 0.10f, 0.75f));
             background.transform.SetParent(_barRoot, false);
@@ -70,8 +73,8 @@ namespace KuutabiOpenWorld.Enemy
         public void SetHealth(float ratio, bool show)
         {
             ratio = Mathf.Clamp01(ratio);
-            float width = KuutabiConfig.EnemyHealthBarWidth;
-            float height = KuutabiConfig.EnemyHealthBarHeight;
+            float width = KuutabiConfig.EnemyHealthBarWidth * _widthScale;
+            float height = KuutabiConfig.EnemyHealthBarHeight * Mathf.Sqrt(_widthScale);
             if (_foreground != null)
             {
                 // 左端を固定して右へ縮むようにする

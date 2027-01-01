@@ -72,8 +72,7 @@ Shader "Kuutabi/Water"
 
                 // 細かい波の法線風ゆらぎときらめき（太陽の反射方向で強く）
                 float2 p = input.positionWS.xz;
-                float ripple = sin(p.x * 2.3 + _Time.y * 1.7) * sin(p.y * 2.1 - _Time.y * 1.3)
-                             + sin((p.x + p.y) * 1.35 - _Time.y * 2.2) * 0.6;
+                float ripple = sin(p.x * 2.3 + _Time.y * 1.7) * sin(p.y * 2.1 - _Time.y * 1.3);
                 float sparkle = smoothstep(1.05, 1.55, ripple) * 0.22;
                 float3 sunDir = normalize(_SunDirection.xyz);
                 float3 halfDir = normalize(viewDir + sunDir);
@@ -85,11 +84,9 @@ Shader "Kuutabi/Water"
                 float shoreDist = length(input.positionWS.xz);
                 float foamBand = sin(_Time.y * 1.4 - shoreDist * 0.55) * 0.5 + 0.5;
                 float foamBand2 = sin(_Time.y * 2.3 - shoreDist * 1.15 + 1.7) * 0.5 + 0.5;
-                float foamNoise = sin(p.x * 6.0 + _Time.y * 2.0) * sin(p.y * 5.4 - _Time.y * 1.7);
                 float foam = saturate(input.shore.y)
                              * saturate(smoothstep(0.3, 0.95, foamBand) * 0.8
-                                        + smoothstep(0.55, 1.0, foamBand2) * 0.45
-                                        + smoothstep(0.55, 1.0, foamNoise) * 0.3);
+                                        + smoothstep(0.55, 1.0, foamBand2) * 0.45);
                 color.rgb = lerp(color.rgb, float3(0.97, 1.0, 1.0), foam * 0.8);
                 color.a = saturate(color.a + foam * 0.3);
 

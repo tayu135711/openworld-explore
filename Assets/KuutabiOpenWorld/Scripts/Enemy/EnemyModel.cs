@@ -7,14 +7,52 @@ namespace KuutabiOpenWorld.Enemy
 {
     /// <summary>
     /// 敵の見た目とクリップ再生（ENEMY-DESIGN.md）。
-    /// 専用素材が無いため主人公第一形態モデルを流用し、マテリアル複製で
-    /// 色違いにする。読み込めない場合は手続き生成の仮の姿へ落とす。
+    /// 専用素材が無いため主人公モデル（近接・突進・遠距離・飛行は第一形態、
+    /// 大型は第二形態）を流用し、色違いにする。読み込めない場合は
+    /// 手続き生成の仮の姿へ落とす。
+    /// 軽量化: 色寄せマテリアルは元のマテリアル名＋色ごとに共有し、
+    /// 個体ごとに複製しない（描画回数を増やさない）。
+    /// 素材の読み込み先は種類ごとに差し替え可能（くうたびキャラ優先で選定中。
+    /// ライセンス確認済み素材が用意できたら種類ごとの表を差し替える）。
+    /// クリップ名の違いは種類ごとの別名表で吸収し、無い動きは補助表現へ落とす。
+    /// 丸い塊状キャラには手足を付けない（くうたびの絶対決定）。仮の姿も同じ。
     /// クリップ再生は HeroModel と同じ Playables 方式（複製）。
     /// グラフは手動更新で、遠距離の敵は EnemyController が更新を間引く。
     /// </summary>
     public class EnemyModel : MonoBehaviour
     {
-        private const string ResourcePath = "Models/final-boss-form1";
+        // 種類ごとの素材読み込み先（今は主人公モデル流用のみ。
+        // ライセンス確認済み素材が用意できたらここを差し替える）
+        private static readonly string[] ResourcePathsByKind =
+        {
+            "Models/final-boss-form1", // 近接
+            "Models/final-boss-form2", // 大型
+            "Models/final-boss-form1", // 突進
+            "Models/final-boss-form1", // 遠距離
+            "Models/final-boss-form1", // 飛行
+        };
+
+        // 種類ごとのクリップ別名（くうたびキャラ等、モデルごとにクリップ名が
+        // 違う場合にここで吸収する。今は既存モデルの名前が正で、別名は候補）
+        private static readonly Dictionary<HeroState, string[]> ClipAliases =
+            new Dictionary<HeroState, string[]>
+            {
+                { HeroState.Idle, new[] { "idle", "stand", "wait" } },
+                { HeroState.Walk, new[] { "walk", "move" } },
+                { HeroState.Run, new[] { "run", "dash", "chase" } },
+                { HeroState.Hover, new[] { "hover", "fly", "float", "idle" } },
+                { HeroState.Attack, new[] { "attack", "bite", "hit_attack" } },
+                { HeroState.Hit, new[] { "hit", "damage", "hurt" } },
+                { HeroState.Death, new[] { "death", "die", "down" } },
+                { HeroState.Stomp, new[] { "stomp", "charge_ready", "idle" } },
+                { HeroState.ChargeTackle, new[] { "charge_tackle", "tackle", "run" } },
+                { HeroState.Breath, new[] { "breath", "spit", "shoot", "attack" } },
+                { HeroState.LeapAttack, new[] { "leap_attack", "dive", "attack" } },
+            };
+
+        // 色寄せマテリアルの共有キャッシュ（キー: 元マテリアル名＋色）
+        private static readonly Dictionary<string, Material> SharedTintMaterials =
+            new Dictionary<string, Material>();
 
         private Transform _visualRoot;
         private GameObject _root;
@@ -31,23 +69,25 @@ namespace KuutabiOpenWorld.Enemy
         private float _fallbackAction; // 補助表現の進行 0..1（クリップ無し時）
         private HeroState _fallbackState;
         private bool _usingFallbackOneShot;
+        private bool _useHoverLocomotion;
 
         public bool LoadedFromAsset { get; private set; }
         public int ClipCount { get { return _clips.Count; } }
 
-        /// <summary>見た目を組み立てる。tint: 色寄せ先、scale: 大きさ倍率。</summary>
-        public void Init(Color tint, float scale)
+        /// <summary>見た目を組み立てる。kind: 種類、tint: 色寄せ先、scale: 大きさ倍率。</summary>
+        public void Init(EnemyKind kind, Color tint, float scale)
         {
             var visualGo = new GameObject("[Kuutabi] EnemyVisual");
             visualGo.transform.SetParent(transform, false);
             _visualRoot = visualGo.transform;
 
+            string resourcePath = ResourcePathsByKind[(int)kind];
             GameObject prefab = null;
             AnimationClip[] clips = null;
             try
             {
-                prefab = Resources.Load<GameObject>(ResourcePath);
-                clips = Resources.LoadAll<AnimationClip>(ResourcePath);
+                prefab = Resources.Load<GameObject>(resourcePath);
+                clips = Resources.LoadAll<AnimationClip>(resourcePath);
             }
             catch (System.Exception)
             {
@@ -62,24 +102,27 @@ namespace KuutabiOpenWorld.Enemy
             }
             else
             {
-                _root = BuildPlaceholder(tint);
+                _root = BuildPlaceholder(tint, KuutabiConfig.EnemyKindFormIndex[(int)kind]);
                 LoadedFromAsset = false;
             }
             _root.name = "[Kuutabi] EnemyBody";
             _root.transform.localPosition = Vector3.zero;
             _root.transform.localRotation = Quaternion.identity;
             _root.transform.localScale = Vector3.one * scale;
+            _useHoverLocomotion = kind == EnemyKind.Flying;
 
             if (clips != null)
             {
                 var wanted = new[]
                 {
-                    HeroState.Idle, HeroState.Walk, HeroState.Run,
+                    HeroState.Idle, HeroState.Walk, HeroState.Run, HeroState.Hover,
                     HeroState.Attack, HeroState.Hit, HeroState.Death,
+                    HeroState.Stomp, HeroState.ChargeTackle,
+                    HeroState.Breath, HeroState.LeapAttack,
                 };
                 foreach (var state in wanted)
                 {
-                    var clip = ClipMap.FindClip(clips, state);
+                    var clip = FindClipWithAliases(clips, state);
                     if (clip != null) _clips[state] = clip;
                 }
             }
@@ -87,13 +130,42 @@ namespace KuutabiOpenWorld.Enemy
             SetupPlayables();
         }
 
-        /// <summary>マテリアルを複製して色を寄せる。発光・目らしいものは元の色を残す。</summary>
+        /// <summary>
+        /// クリップを探す。まず ClipMap の対応で探し、無ければ別名表で探す。
+        /// どちらも無ければ null（補助表現へ落とす）。
+        /// </summary>
+        private static AnimationClip FindClipWithAliases(AnimationClip[] clips, HeroState state)
+        {
+            var clip = ClipMap.FindClip(clips, state);
+            if (clip != null) return clip;
+
+            string[] aliases;
+            if (!ClipAliases.TryGetValue(state, out aliases)) return null;
+            foreach (var alias in aliases)
+            {
+                foreach (var candidate in clips)
+                {
+                    if (candidate != null &&
+                        candidate.name.ToLowerInvariant().Contains(alias))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// 色を寄せたマテリアルを割り当てる。発光・目らしいものは元の色を残す。
+        /// 軽量化のため、色寄せマテリアルは元のマテリアル名＋色ごとに共有し、
+        /// 個体ごとに複製しない。
+        /// </summary>
         private void ApplyTint(Color tint)
         {
             foreach (var renderer in _root.GetComponentsInChildren<Renderer>())
             {
-                // renderer.materials は複製を返すので素材側は変わらない
-                var materials = renderer.materials;
+                var materials = renderer.sharedMaterials;
+                bool changed = false;
                 for (int i = 0; i < materials.Length; i++)
                 {
                     var mat = materials[i];
@@ -101,31 +173,47 @@ namespace KuutabiOpenWorld.Enemy
                     string lower = mat.name.ToLowerInvariant();
                     if (lower.Contains("glow") || lower.Contains("eye") || lower.Contains("core"))
                         continue;
-                    if (mat.HasProperty("_BaseColor"))
-                    {
-                        var c = mat.GetColor("_BaseColor");
-                        var mixed = Color.Lerp(c, tint, 0.55f);
-                        mixed.a = c.a;
-                        mat.SetColor("_BaseColor", mixed);
-                    }
-                    else if (mat.HasProperty("_Color"))
-                    {
-                        var c = mat.GetColor("_Color");
-                        var mixed = Color.Lerp(c, tint, 0.55f);
-                        mixed.a = c.a;
-                        mat.SetColor("_Color", mixed);
-                    }
+                    materials[i] = SharedTintMaterial(mat, tint);
+                    changed = true;
                 }
-                renderer.materials = materials;
+                if (changed) renderer.sharedMaterials = materials;
             }
         }
 
-        private GameObject BuildPlaceholder(Color tint)
+        private static Material SharedTintMaterial(Material source, Color tint)
         {
-            // 素材が読めない場合の仮の姿（色違いカプセル＋目）
+            string key = source.name + "|" +
+                tint.r.ToString("F3") + "," + tint.g.ToString("F3") + "," +
+                tint.b.ToString("F3");
+            Material shared;
+            if (SharedTintMaterials.TryGetValue(key, out shared) && shared != null)
+                return shared;
+
+            shared = new Material(source);
+            if (shared.HasProperty("_BaseColor"))
+            {
+                var c = shared.GetColor("_BaseColor");
+                var mixed = Color.Lerp(c, tint, 0.55f);
+                mixed.a = c.a;
+                shared.SetColor("_BaseColor", mixed);
+            }
+            else if (shared.HasProperty("_Color"))
+            {
+                var c = shared.GetColor("_Color");
+                var mixed = Color.Lerp(c, tint, 0.55f);
+                mixed.a = c.a;
+                shared.SetColor("_Color", mixed);
+            }
+            SharedTintMaterials[key] = shared;
+            return shared;
+        }
+
+        private GameObject BuildPlaceholder(Color tint, int formIndex)
+        {
+            // 素材が読めない場合の仮の姿（色違いカプセル＋目。手足は付けない）
             var root = new GameObject("Placeholder");
             root.transform.SetParent(_visualRoot, false);
-            float height = KuutabiConfig.FormHeight[0];
+            float height = KuutabiConfig.FormHeight[formIndex];
 
             var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
             body.name = "Body";
@@ -174,7 +262,7 @@ namespace KuutabiOpenWorld.Enemy
                 _mixer = AnimationMixerPlayable.Create(_graph, 4);
                 output.SetSourcePlayable(_mixer);
 
-                ConnectLocomotion(HeroState.Idle, 0);
+                ConnectLocomotion(_useHoverLocomotion ? HeroState.Hover : HeroState.Idle, 0);
                 ConnectLocomotion(HeroState.Walk, 1);
                 ConnectLocomotion(HeroState.Run, 2);
                 _mixer.SetInputWeight(0, 1f);
@@ -202,7 +290,7 @@ namespace KuutabiOpenWorld.Enemy
         /// speedRatio: 0=停止, 0.5=徘徊速度, 1=追跡速度の目安。
         /// deltaTime は間引き時は溜めた分をまとめて渡す。
         /// </summary>
-        public void SetLocomotion(float speedRatio, float deltaTime)
+        public void SetLocomotion(float speedRatio, float deltaTime, bool useHover = false)
         {
             if (_hasOneShot)
             {
@@ -212,7 +300,8 @@ namespace KuutabiOpenWorld.Enemy
 
             bool hasWalk = _locomotion.ContainsKey(HeroState.Walk);
             bool hasRun = _locomotion.ContainsKey(HeroState.Run);
-            bool hasIdle = _locomotion.ContainsKey(HeroState.Idle);
+            bool hasIdle = _locomotion.ContainsKey(HeroState.Idle) ||
+                           _locomotion.ContainsKey(HeroState.Hover);
 
             if (_graph.IsValid() && _mixer.IsValid())
             {
@@ -252,7 +341,7 @@ namespace KuutabiOpenWorld.Enemy
                 _graph.Evaluate(deltaTime);
             }
 
-            UpdateFallbackMotion(speedRatio, deltaTime, hasWalk);
+            UpdateFallbackMotion(speedRatio, deltaTime, hasWalk, useHover);
         }
 
         /// <summary>attack / hit / death を一回再生する。クリップが無ければ補助表現で代用する。</summary>
@@ -314,7 +403,7 @@ namespace KuutabiOpenWorld.Enemy
             SetVisible(true);
         }
 
-        private void UpdateFallbackMotion(float speedRatio, float deltaTime, bool hasWalkClip)
+        private void UpdateFallbackMotion(float speedRatio, float deltaTime, bool hasWalkClip, bool useHover)
         {
             if (_visualRoot == null) return;
 
@@ -341,10 +430,24 @@ namespace KuutabiOpenWorld.Enemy
                     _visualRoot.localPosition = Vector3.zero;
                     _visualRoot.localRotation = Quaternion.Euler(-90f * t, 0f, 0f);
                 }
+                else
+                {
+                    // stomp / charge_tackle / breath / leap_attack 等の代用: 前へ踏み込む
+                    float lunge = Mathf.Sin(t * Mathf.PI) * 0.45f;
+                    _visualRoot.localPosition = new Vector3(0f, 0f, lunge);
+                    _visualRoot.localRotation = Quaternion.Euler(18f * Mathf.Sin(t * Mathf.PI), 0f, 0f);
+                }
                 return;
             }
 
-            if (!hasWalkClip && speedRatio > 0.03f)
+            if (useHover && !_locomotion.ContainsKey(HeroState.Hover) && !_hasOneShot)
+            {
+                // hoverクリップが無い飛行型の代用: ゆっくり上下する
+                _bobPhase += deltaTime * 3f;
+                _visualRoot.localPosition = new Vector3(0f, Mathf.Sin(_bobPhase) * 0.15f, 0f);
+                _visualRoot.localRotation = Quaternion.Euler(8f, 0f, Mathf.Sin(_bobPhase) * 3f);
+            }
+            else if (!hasWalkClip && speedRatio > 0.03f)
             {
                 _bobPhase += deltaTime * (6f + speedRatio * 6f);
                 float bob = Mathf.Abs(Mathf.Sin(_bobPhase)) * 0.08f;

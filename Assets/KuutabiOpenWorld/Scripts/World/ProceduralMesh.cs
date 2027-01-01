@@ -75,13 +75,11 @@ namespace KuutabiOpenWorld.World
             return b.ToMesh("KuutabiCylinder");
         }
 
-        /// <summary>低ポリ球（樹冠・雲用）。中心が原点。</summary>
-        public static Mesh Blob(float radius, float flattenY, int seed)
+        /// <summary>低ポリ球（樹冠・雲用）。中心が原点。lon/latを下げると遠景LOD用になる。</summary>
+        public static Mesh Blob(float radius, float flattenY, int seed, int lon = 8, int lat = 5)
         {
             var b = new Builder();
             var rng = new System.Random(seed);
-            const int lon = 8;
-            const int lat = 5;
             var points = new Vector3[lat + 1, lon];
             for (int j = 0; j <= lat; j++)
             {
@@ -119,17 +117,16 @@ namespace KuutabiOpenWorld.World
         }
 
         /// <summary>岩（ゆがんだ多面体）。中心が原点、底は少し埋まる想定。</summary>
-        public static Mesh Rock(float radius, int seed)
+        public static Mesh Rock(float radius, int seed, int lon = 8, int lat = 5)
         {
-            return Blob(radius, 0.72f, seed);
+            return Blob(radius, 0.72f, seed, lon, lat);
         }
 
         /// <summary>草の束（細い三角形を数枚）。底面中心が原点。</summary>
-        public static Mesh GrassTuft(float height, int seed)
+        public static Mesh GrassTuft(float height, int seed, int blades = 5)
         {
             var b = new Builder();
             var rng = new System.Random(seed);
-            const int blades = 7;
             for (int i = 0; i < blades; i++)
             {
                 float angle = i / (float)blades * Mathf.PI * 2f + (float)rng.NextDouble() * 0.6f;

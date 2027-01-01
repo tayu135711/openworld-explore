@@ -25,8 +25,12 @@ namespace KuutabiOpenWorld.World
             public float DrawDistance;
             public float ShadowDistance;
             public float SwayAmplitude;
+            public Mesh FarMesh;      // 遠景LOD用（nullなら常時Mesh）
+            public float LodDistance;
             public bool Visible = true;
             public bool ShadowVisible = true;
+            public bool UseFarMesh;
+            public bool SwayVisible = true;
         }
 
         private readonly List<Batch> _batches = new List<Batch>();
@@ -39,15 +43,18 @@ namespace KuutabiOpenWorld.World
         /// </summary>
         public void AddBatch(
             Mesh mesh, Material material, List<Matrix4x4> matrices, bool castShadow,
-            float drawDistance = 280f, float shadowDistance = 92f, float swayAmplitude = 0f)
+            float drawDistance = 240f, float shadowDistance = 60f, float swayAmplitude = 0f,
+            float chunkSize = 0f, Mesh farMesh = null, float lodDistance = 0f)
         {
             if (mesh == null || material == null || matrices == null || matrices.Count == 0) return;
             // インスタンス全体が島に広がるため、Unity側のカリングで消えないよう境界を大きく取る
             // （実際の間引きはチャンク単位でこちらが行う）
             mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 600f);
+            if (farMesh != null) farMesh.bounds = mesh.bounds;
 
             // 空間チャンクへ振り分ける（キー: セル座標を1つのlongへ）
-            float cell = Mathf.Max(WorldTuning.ScatterChunkSize, 4f);
+            // 描画距離の長い種類は大きなチャンクで描画回数を減らす
+            float cell = Mathf.Max(chunkSize > 0f ? chunkSize : WorldTuning.ScatterChunkSize, 4f);
             var chunks = new Dictionary<long, List<Matrix4x4>>();
             foreach (var matrix in matrices)
             {
@@ -94,6 +101,8 @@ namespace KuutabiOpenWorld.World
                         DrawDistance = drawDistance,
                         ShadowDistance = shadowDistance,
                         SwayAmplitude = swayAmplitude,
+                        FarMesh = farMesh,
+                        LodDistance = lodDistance,
                     });
                 }
             }
@@ -107,23 +116,29 @@ namespace KuutabiOpenWorld.World
         private void Update()
         {
             _frame++;
-            // 可視判定は6フレームに1回。カメラが無ければ全部描く（生成直後の保険）。
-            if (_frame % 6 == 1)
+            // 可視判定は10フレームに1回。カメラが無ければ全部描く（生成直後の保険）。
+            if (_frame % 10 == 1)
             {
                 if (_camera == null) _camera = Camera.main;
                 if (_camera != null) UpdateVisibility(_camera.transform.position);
             }
 
             float time = Time.time;
-            foreach (var batch in _batches)
+            for (int i = 0; i < _batches.Count; i++)
             {
+                var batch = _batches[i];
                 if (!batch.Visible) continue;
-                if (batch.SwayAmplitude > 0f) ApplySway(batch, time);
+                // 揺れは近距離のみ・2フレームに1回へ間引く（CPU負荷対策）
+                if (batch.SwayAmplitude > 0f && batch.SwayVisible && ((_frame + i) & 1) == 0)
+                {
+                    ApplySway(batch, time);
+                }
                 var shadowMode = batch.CastShadow && batch.ShadowVisible
                     ? ShadowCastingMode.On
                     : ShadowCastingMode.Off;
+                var mesh = batch.UseFarMesh && batch.FarMesh != null ? batch.FarMesh : batch.Mesh;
                 Graphics.DrawMeshInstanced(
-                    batch.Mesh, 0, batch.Material, batch.Matrices, batch.Matrices.Length, null,
+                    mesh, 0, batch.Material, batch.Matrices, batch.Matrices.Length, null,
                     shadowMode, true, 0, null, LightProbeUsage.Off);
             }
         }
@@ -139,6 +154,10 @@ namespace KuutabiOpenWorld.World
                 batch.Visible = distSq <= drawLimit * drawLimit;
                 float shadowLimit = batch.ShadowDistance + batch.Radius;
                 batch.ShadowVisible = distSq <= shadowLimit * shadowLimit;
+                float swayLimit = WorldTuning.SwayDistance + batch.Radius;
+                batch.SwayVisible = distSq <= swayLimit * swayLimit;
+                batch.UseFarMesh = batch.FarMesh != null && batch.LodDistance > 0f
+                                   && distSq > batch.LodDistance * batch.LodDistance;
             }
         }
 

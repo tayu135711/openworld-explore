@@ -20,6 +20,31 @@ namespace KuutabiOpenWorld.Player
 
         public float Yaw { get { return _yaw; } }
 
+        /// <summary>
+        /// カメラの実際の向き（水平面へ投影）。攻撃・ビーム・移動の方向は
+        /// 内部のヨー値ではなく、画面に見えているカメラの向きを正とする。
+        /// 取得元をここ一箇所にそろえ、見た目と判定のずれを防ぐ。
+        /// </summary>
+        public Vector3 Forward
+        {
+            get
+            {
+                Vector3 forward;
+                if (_camera != null)
+                {
+                    forward = _camera.transform.forward;
+                }
+                else
+                {
+                    float yawRad = _yaw * Mathf.Deg2Rad;
+                    forward = new Vector3(Mathf.Sin(yawRad), 0f, Mathf.Cos(yawRad));
+                }
+                forward.y = 0f;
+                if (forward.sqrMagnitude < 0.0001f) return Vector3.forward;
+                return forward.normalized;
+            }
+        }
+
         public void Init(Transform target, int form)
         {
             _target = target;
